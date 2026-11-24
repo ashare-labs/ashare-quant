@@ -128,17 +128,55 @@ API_REFERENCE_MD = """# `aquant` Strategy API Reference
 MODEL_NOTES_MD = """# A宽 Backtest & Data Model Notes
 
 1. **Security Codes**: Canonical format is `000001.XSHE` (Shenzhen), `600000.XSHG` (Shanghai), `BJ.830799` (Beijing). MCP tools automatically normalize `.SZ`/`.SH`, but inside Python strategy code always use `.XSHE` / `.XSHG`.
-2. **Frequencies & Matching**:
+2. **Research (`run_research`) vs Strategy Backtest (`run_backtest`)**:
+   - **Data analysis, return/dividend studies, cross-sectional statistics, and charts without simulated order matching** MUST use `run_research()` (`from aquant.research import *`). Never submit empty-position fake backtests for data analysis.
+   - **Simulated orders, execution limits, fees, T+1 settlement, and account NAV** MUST use `run_backtest()`.
+3. **Frequencies & Matching (`run_backtest`)**:
    - `frequency="1d"` (Daily): `run_daily(..., time="open")` submits orders matched at the day's open price; `attribute_history(..., "1d", ...)` at open reads completed sessions up to `context.previous_date`.
    - `frequency="1m"` (Minute): intraday callbacks (`time="09:50"` or `"every_bar"`) match market orders at `next_open` subject to per-minute volume participation limits.
-3. **Price Adjustment (`fq`)**:
-   - Raw unadjusted prices (`fq=None`) are always available.
+4. **Price Adjustment (`fq`)**:
+   - Raw unadjusted prices (`fq=None`) are always available (default in `aquant.research.get_price`).
    - Adjusted history (`fq="pre"` / `"post"`) uses verified adjustment factors configured once via `cmes_factors` in `deployment.json` (or `ASHARE_QUANT_PYTHON_HISTORY_FACTORS`), anchored at the visible query date without future factors; if unconfigured or out of coverage, it fails explicitly rather than guessing or falling back to raw prices.
-4. **A-Share Trading Rules**:
+5. **A-Share Trading Rules**:
    - T+1 settlement (shares bought today become `closeable_amount` on the next trading day).
    - 100-share board lots; cash dividends and splits are settled on the native account ledger.
-5. **Data Provenance**:
+6. **Data Provenance**:
    - Missing or suspended observations are never fabricated or forward-filled with invented prices.
+"""
+
+RESEARCH_REFERENCE_MD = """# `aquant.research` Python Research SDK Reference
+
+Use `run_research(source=..., name=..., parameters={...})` for one-shot quantitative research, multi-year price/dividend studies, statistical tables, and charts.
+There is **no** virtual account, **no** `initial_cash`, and **no** `initialize(context)` daily loop — your script runs top-to-bottom once against the pinned formal `MarketRelease`.
+
+Import via `from aquant.research import *` (also available via `from aquant import *`).
+
+## 1. Flat Run Parameters
+- `parameters`: `dict` of flat key-value parameters passed to `run_research(parameters={...})`.
+- `get_param(key, default=None)` / `get_parameters()`
+
+## 2. Formal Market Release Queries (Multi-Year, Multi-Security)
+- **`get_price(security, start_date=None, end_date=None, frequency="1d", fields=None, skip_paused=False, fq=None, count=None, basis_date=None)`**
+  - Default `fq=None` returns raw unadjusted prices (`open`, `high`, `low`, `close`, `volume`, `money`). Also supports `preclose`, `tradestatus`, `is_st` in `fields`, and `fq="pre"` / `"post"` when `cmes_factors` is configured.
+  - Single security returns a `DataFrame` indexed by `DatetimeIndex(name="date")`; a list of securities returns a tidy `DataFrame` with `["date", "code", *fields]`.
+- **`get_corporate_actions(securities, start_date=None, end_date=None, *, date_field="any", event_type=None)`** & **`get_dividends(securities, start_date=None, end_date=None, *, date_field="any", cash_only=False)`**
+  - Reads consolidated implemented corporate actions directly from the pinned formal release across arbitrary multi-year spans.
+  - Columns: `security`, `name`, `event_id`, `event_type`, `announcement_date`, `record_date` (登记日), `ex_date` (除息日), `payment_date` (派息日), `share_credit_date`, `new_shares_tradable_date`, `cash_per_share` (每股税前派息), `cash_per_10_shares`, `bonus_share_ratio` (每股送股), `capitalization_share_ratio` (每股转增), `window_placement`.
+- **`get_trade_days(start_date=None, end_date=None, count=None)`** -> `list[str]` of `'YYYY-MM-DD'` trading dates.
+- **`get_all_securities(types=("stock",), date=None, query="")`** -> `DataFrame` indexed by canonical code.
+- **`get_security_info(security)`** -> `dict` with `code`, `display_name`, `asset_class`, `start_date`, `end_date`.
+- **`normalize_code(code)`** -> canonical code (`"600900"` -> `"600900.XSHG"`).
+- **`xirr(cashflows, day_count=365.0)`** -> annualized internal rate of return as decimal (e.g. `0.1079` for `10.79%`) from `[(date, amount), ...]`.
+
+## 3. Structured Report Output Blocks (Rendered in Exact Call Order)
+1. **结论与口径说明**: `emit_text(content, title=None)`
+2. **核心指标卡**: `emit_metric(name, value, note=None, unit=None)` or `emit_metrics(items, title=None)`
+3. **数据表**: `emit_table(df, title=None, note=None)` — freezes the complete DataFrame for Web sorting, filtering, pagination, and full CSV export; MCP returns `total_rows` and `returned_rows`.
+4. **图表**:
+   - `emit_line_chart(df, x=None, y=None, title=None, note=None, x_label=None, y_label=None, y_unit=None)`
+   - `emit_bar_chart(df, x=None, y=None, title=None, note=None, x_label=None, y_label=None, y_unit=None)`
+   - `emit_figure(fig_or_svg_or_png, title=None, note=None, fmt=None)` (accepts `matplotlib` Figure/Axes, SVG string, or PNG bytes).
+- Standard `print(...)` and `log.info(...)` go to secondary **运行日志**, never cluttering the main report.
 """
 
 TEMPLATES = {
@@ -196,6 +234,61 @@ def initialize(context):
 def rebalance(context):
     for sec in context.securities:
         order_target(sec, target_shares(context, sec))
+''',
+    "dividend_research": '''from aquant.research import *
+import pandas as pd
+
+security = normalize_code(str(get_param("security", "600900.XSHG")))
+start_date = str(get_param("start_date", "2021-01-04"))
+end_date = str(get_param("end_date", "2025-12-31"))
+
+info = get_security_info(security)
+prices = get_price(security, start_date=start_date, end_date=end_date, fields=["close"], fq=None)
+divs = get_dividends(security, start_date=start_date, end_date=end_date, date_field="ex_date")
+
+buy_date = prices.index[0].strftime("%Y-%m-%d")
+end_trade_date = prices.index[-1].strftime("%Y-%m-%d")
+p0 = float(prices["close"].iloc[0])
+p_end = float(prices["close"].iloc[-1])
+
+paid = divs.loc[divs["payment_date"].notna() & (divs["payment_date"] <= end_trade_date)]
+unpaid = divs.loc[divs["ex_date"].notna() & (divs["ex_date"] <= end_trade_date) & ((divs["payment_date"].isna()) | (divs["payment_date"] > end_trade_date))]
+
+cashflows = [(buy_date, -p0)]
+for _, row in paid.iterrows():
+    if row["cash_per_share"]:
+        cashflows.append((row["payment_date"], float(row["cash_per_share"])))
+cashflows.append((end_trade_date, p_end))
+ann_xirr = xirr(cashflows) * 100.0
+
+emit_metric(
+    "年化含息回报（XIRR）",
+    f"{ann_xirr:.2f}%",
+    note="实际到账分红按派息日作为现金流计入，期末按收盘市值清算，与红利再投资口径区分",
+)
+emit_table(
+    divs[["ex_date", "record_date", "payment_date", "cash_per_share", "cash_per_10_shares", "bonus_share_ratio", "capitalization_share_ratio"]],
+    title=f"{info['display_name'] or security} 历年分红除息明细",
+)
+
+cum_cash = pd.Series(0.0, index=prices.index)
+for _, row in paid.iterrows():
+    if row["cash_per_share"]:
+        cum_cash.loc[prices.index >= pd.Timestamp(row["payment_date"])] += float(row["cash_per_share"])
+
+curve = pd.DataFrame(
+    {
+        "含息累计回报（分红留现不复投）": ((prices["close"] + cum_cash) / p0 - 1.0) * 100.0,
+        "纯价格累计回报": (prices["close"] / p0 - 1.0) * 100.0,
+    },
+    index=[ts.strftime("%Y-%m-%d") for ts in prices.index],
+).round(2)
+emit_line_chart(
+    curve,
+    title="含息累计回报（分红留现不复投）vs 纯价格累计回报",
+    y_unit="%",
+    note=f"分红在派息日计入留存现金；期末已除息未到账分红共 {len(unpaid)} 笔（未计入已到账现金流）。",
+)
 ''',
 }
 
@@ -419,6 +512,16 @@ def register_knowledge(server):
     )
     def resource_api_reference() -> str:
         return API_REFERENCE_MD
+
+    @server.resource(
+        "aquant://research-reference",
+        name="aquant_research_reference",
+        title="aquant.research Python Research SDK Reference",
+        description="Complete reference for one-shot research scripts (`run_research`), corporate dividend/calendar queries, and structured output blocks.",
+        mime_type="text/markdown",
+    )
+    def resource_research_reference() -> str:
+        return RESEARCH_REFERENCE_MD
 
     @server.resource(
         "aquant://model-notes",

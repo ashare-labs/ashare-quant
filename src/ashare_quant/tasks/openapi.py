@@ -7,7 +7,7 @@ def document(app, *, prefixes=None, title="A宽 research tasks"):
         name: value
         for name, value in full["paths"].items()
         if name.startswith(prefixes or
-            ("/api/v1/tasks/", "/api/v1/python/", "/api/v1/factors/", "/api/v1/history/")
+            ("/api/v1/tasks/", "/api/v1/python/", "/api/v1/research/", "/api/v1/factors/", "/api/v1/history/")
         )
     }
     required = set()

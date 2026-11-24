@@ -18,6 +18,10 @@ class Jobs(TaskService):
             from ashare_quant.tasks.minute.service import PythonJobs
 
             return PythonJobs(self.repo.store, self.config)
+        if schema == "python-research-job.v1":
+            from ashare_quant.tasks.research.service import ResearchJobs
+
+            return ResearchJobs(self.repo.store, self.config)
         if schema == "factor-job.v1":
             from ashare_quant.tasks.factors.service import FactorJobs
 

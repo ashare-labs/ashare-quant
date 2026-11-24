@@ -40,9 +40,10 @@ def test_real_transports_backend_and_parameter_iteration(tmp_path):
                     assert refused.status_code == 421
                 for mode in ("auto", "legacy"):
                     async with Client(mcp_url + "/mcp", mode=mode) as client:
-                        assert len((await client.list_tools()).tools) == 12
+                        assert len((await client.list_tools()).tools) == 13
                         env_info = await call(client, "get_environment", detail=True)
                         assert env_info["ready"]
+                        assert env_info["extensions"]["research"]["available"]
                         assert all(f["available"] for f in env_info["task_families"].values())
                         receipt.setdefault("http_protocols", []).append(client.protocol_version)
                 params = StdioServerParameters(

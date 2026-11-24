@@ -11,8 +11,9 @@ from pydantic import Field
 from ashare_quant.mcp.client import ResearchError
 from ashare_quant.tasks.factors.contracts import EvaluationOptions, FactorCreate
 from ashare_quant.tasks.minute.contracts import PythonCreate, PythonProject
+from ashare_quant.tasks.research.contracts import ResearchCreate, validate_flat_parameters
 
-Family = Literal["python_minute", "python_daily", "factors", "portfolio", "daily"]
+Family = Literal["python_minute", "python_daily", "research", "factors", "portfolio", "daily"]
 Section = Literal[
     "trades",
     "positions",
@@ -23,6 +24,10 @@ Section = Literal[
     "drawdowns",
     "monthly",
     "rolling",
+    "research_blocks",
+    "research_tables",
+    "research_logs",
+    "research_provenance",
     "factor_values",
     "evaluation",
     "evaluation_summary",
@@ -191,6 +196,7 @@ __all__ = [
     "PageSize",
     "PythonCreate",
     "PythonProject",
+    "ResearchCreate",
     "Section",
     "SourceID",
     "WaitSeconds",
@@ -200,4 +206,5 @@ __all__ = [
     "normalize_minute_window",
     "normalize_securities",
     "normalize_security",
+    "validate_flat_parameters",
 ]

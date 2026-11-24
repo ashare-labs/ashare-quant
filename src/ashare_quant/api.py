@@ -96,6 +96,8 @@ def create_app(db_path: str | None = None, market_stores: dict[str, str] | None 
     mount_product(app, store, product_configuration)
     from ashare_quant.tasks.minute.api import mount as mount_python
     mount_python(app, store, tasks_configuration)
+    from ashare_quant.tasks.research.api import mount as mount_research
+    mount_research(app, store, tasks_configuration)
     from ashare_quant.tasks.factors.api import mount as mount_factors
     mount_factors(app, store, tasks_configuration, factor_sources)
     from ashare_quant.diagnostics.api import mount as mount_diagnostics

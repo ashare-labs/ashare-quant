@@ -178,7 +178,8 @@ def test_no_confirmation_or_hash_fields_and_honest_discovery():
         for mode in ("auto", "legacy"):
             async with Client(server, mode=mode) as c:
                 tools = {t.name: t for t in (await c.list_tools()).tools}
-                assert len(tools) == 12
+                assert len(tools) == 13
+                assert "run_research" in tools
                 for t in tools.values():
                     props = set(t.input_schema.get("properties", {}).keys())
                     assert not (props & banned_fields), (t.name, props & banned_fields)

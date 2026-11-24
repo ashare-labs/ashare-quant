@@ -20,6 +20,7 @@ from ashare_quant.mcp.contracts import (
     PageSize,
     PythonCreate,
     PythonProject,
+    ResearchCreate,
     Section,
     SourceID,
     WaitSeconds,
@@ -29,6 +30,7 @@ from ashare_quant.mcp.contracts import (
     normalize_minute_window,
     normalize_securities,
     normalize_security,
+    validate_flat_parameters,
 )
 from ashare_quant.mcp.discovery import environment_view, require_extension
 from ashare_quant.mcp.knowledge import analyze_strategy_code, register_knowledge
@@ -56,11 +58,10 @@ def create_server(backend):
         version="2.0.0",
         instructions=(
             "Task-oriented A-share quantitative research MCP (v2). "
-            "Read resource aquant://api-reference for supported strategy APIs and aquant://templates/* for examples. "
-            "Validate strategy code before running with check_strategy(). "
-            "Use run_backtest() or run_factor() directly with flat parameters; they auto-generate idempotency keys, "
-            "wait for completion by default (wait_seconds=30), and return 20 returns-v2 metrics or factor evaluations. "
-            "Use get_run() and get_run_details() with run_id to inspect results or failure logs, and compare_runs() to compare experiments."
+            "For data analysis, multi-year return/dividend studies, tables, and charts without simulated order matching, "
+            "use run_research() (read aquant://research-reference and aquant://templates/dividend_research) — never submit fake empty-position backtests. "
+            "For simulated orders, matching limits, fees, and account NAV, validate with check_strategy() and use run_backtest() (read aquant://api-reference). "
+            "Use run_factor() for factor evaluation, get_run() / get_run_details() to inspect results or logs, and compare_runs() to compare experiments."
         ),
     )
     register_knowledge(server)
@@ -166,7 +167,11 @@ def create_server(backend):
         )
         return None, proj, loaded["strategy_id"]
 
-    async def _find_by_key(key: str, expected_body: dict | None = None, families=("python_minute", "factors")):
+    async def _find_by_key(
+        key: str,
+        expected_body: dict | None = None,
+        families=("python_minute", "research", "factors"),
+    ):
         seen_prefixes: set[str] = set()
         matched: list[tuple[str, dict]] = []
         for fam in families:
@@ -180,13 +185,21 @@ def create_server(backend):
             for item in resp["value"].get("items", []):
                 if item.get("request", {}).get("idempotency_key") == key:
                     resolved_fam = (
-                        ("python_daily" if item.get("request", {}).get("frequency") == "1d" else "python_minute")
+                        (
+                            "python_daily"
+                            if item.get("request", {}).get("frequency") == "1d"
+                            else "python_minute"
+                        )
                         if prefix == "/api/v1/python"
+                        else "research"
+                        if prefix == "/api/v1/research"
                         else "factors"
                     )
                     matched.append((resolved_fam, item))
         if len(matched) > 1:
-            raise ResearchError("BACKEND_IDEMPOTENCY_CONFLICT", "Multiple jobs use this idempotency_key")
+            raise ResearchError(
+                "BACKEND_IDEMPOTENCY_CONFLICT", "Multiple jobs use this idempotency_key"
+            )
         if matched and expected_body is not None and matched[0][1]["request"] != expected_body:
             raise ResearchError(
                 "IDEMPOTENCY_CONFLICT",
@@ -205,13 +218,22 @@ def create_server(backend):
                     raw = py["value"]
                 freq = (raw.get("request") or {}).get("frequency", "1m")
                 return ("python_daily" if freq == "1d" else "python_minute"), raw
+            if fam == "research":
+                res = await backend.optional("/api/v1/research/jobs/" + run_id)
+                if res["available"]:
+                    raw = res["value"]
+                return "research", raw
             if fam == "factors":
                 fac = await backend.optional("/api/v1/factors/jobs/" + run_id)
                 if fac["available"]:
                     raw = fac["value"]
                 return "factors", raw
             return fam, raw
-        for fam, prefix in (("python_minute", "/api/v1/python"), ("factors", "/api/v1/factors")):
+        for fam, prefix in (
+            ("python_minute", "/api/v1/python"),
+            ("research", "/api/v1/research"),
+            ("factors", "/api/v1/factors"),
+        ):
             probe = await backend.optional(prefix + "/jobs/" + run_id)
             if probe["available"]:
                 raw = probe["value"]
@@ -224,7 +246,13 @@ def create_server(backend):
             hint="Call list_runs() to inspect recent runs or pass idempotency_key to get_run().",
         )
 
-    async def _enrich_run(family: str, job: dict, *, benchmark: str = "frozen") -> dict[str, Any]:
+    async def _enrich_run(
+        family: str,
+        job: dict,
+        *,
+        benchmark: str = "frozen",
+        preview_rows: int = 20,
+    ) -> dict[str, Any]:
         state = job.get("display_status") or job.get("status")
         result = None
         analysis = None
@@ -247,10 +275,20 @@ def create_server(backend):
                     )
                 except ResearchError:
                     analysis = None
-        return run_view(job, family=family, result=result, analysis=analysis)
+        return run_view(
+            job,
+            family=family,
+            result=result,
+            analysis=analysis,
+            preview_rows=preview_rows,
+        )
 
     async def _wait_for_run(
-        run_id: str, wait_seconds: float, *, benchmark: str = "frozen"
+        run_id: str,
+        wait_seconds: float,
+        *,
+        benchmark: str = "frozen",
+        preview_rows: int = 20,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + float(wait_seconds)
         delay = 0.05
@@ -262,9 +300,17 @@ def create_server(backend):
             await asyncio.sleep(min(delay, remaining))
             delay = min(delay * 1.6, 0.5)
             family, job = await _fetch_job(run_id)
-        return await _enrich_run(family, job, benchmark=benchmark)
+        return await _enrich_run(family, job, benchmark=benchmark, preview_rows=preview_rows)
 
-    async def _submit(body: dict, family: str, *, headers=None, wait_seconds: float = 0.0, benchmark: str = "frozen"):
+    async def _submit(
+        body: dict,
+        family: str,
+        *,
+        headers=None,
+        wait_seconds: float = 0.0,
+        benchmark: str = "frozen",
+        preview_rows: int = 20,
+    ):
         prefix = PREFIXES[family]
         try:
             created = await backend.request("POST", prefix + "/jobs", body=body, headers=headers)
@@ -284,7 +330,12 @@ def create_server(backend):
                     raise
                 found_fam, original = None, None
             if original:
-                view = await _enrich_run(found_fam or family, original, benchmark=benchmark)
+                view = await _enrich_run(
+                    found_fam or family,
+                    original,
+                    benchmark=benchmark,
+                    preview_rows=preview_rows,
+                )
                 return dict(**view, recovered_after_timeout=True)
             raise ResearchError(
                 "SUBMISSION_UNCERTAIN",
@@ -293,8 +344,15 @@ def create_server(backend):
                 outcome="uncertain",
             ) from exc
         if wait_seconds > 0:
-            return await _wait_for_run(created["job_id"], wait_seconds, benchmark=benchmark)
-        return await _enrich_run(family, created, benchmark=benchmark)
+            return await _wait_for_run(
+                created["job_id"],
+                wait_seconds,
+                benchmark=benchmark,
+                preview_rows=preview_rows,
+            )
+        return await _enrich_run(
+            family, created, benchmark=benchmark, preview_rows=preview_rows
+        )
 
     @tool()
     async def get_environment(detail: bool = False) -> dict[str, Any]:
@@ -618,6 +676,66 @@ def create_server(backend):
             benchmark=benchmark,
         )
 
+    @tool(read=False, open_world=True)
+    async def run_research(
+        source: str | None = None,
+        project: PythonProject | None = None,
+        strategy_ref: str | None = None,
+        name: Annotated[str, Field(min_length=1, max_length=120)] = "研究运行",
+        parameters: dict[str, Any] = Field(default_factory=dict),
+        reuse_release_from: JobID | None = None,
+        idempotency_key: Key | None = None,
+        workspace: Workspace | None = None,
+        preview_rows: Annotated[int, Field(ge=0, le=200)] = 20,
+        wait_seconds: WaitSeconds = 30.0,
+    ) -> dict[str, Any]:
+        """Run an independent one-shot Python research script (`from aquant.research import *`) without virtual account or fake backtest records.
+
+        Binds the formal market release (or reuses the exact pinned release of `reuse_release_from` for controlled comparisons),
+        waits up to `wait_seconds` by default, and returns `job_id`, `result_url`, `conclusions`, full `metrics`,
+        `tables` (each reporting both `total_rows` and `returned_rows`), `charts` metadata, or actionable `failure` traceback.
+        """
+        await require_extension(backend, "research")
+        try:
+            validate_flat_parameters(parameters)
+        except ValueError as exc:
+            raise ResearchError(
+                "INVALID_PARAMETERS",
+                str(exc),
+                hint="Pass flat scalar or scalar-list key-value pairs in parameters, e.g. {'security': '600900.XSHG', 'start_date': '2021-01-01', 'end_date': '2025-12-31'}.",
+            ) from exc
+        resolved_source, resolved_project, resolved_id = await _resolve_strategy_ref(
+            source, project, strategy_ref, workspace
+        )
+        seed_payload = dict(
+            name=name,
+            source=resolved_source,
+            project=resolved_project.model_dump(mode="json") if resolved_project else None,
+            strategy_id=resolved_id,
+            parameters=parameters,
+            reuse_release_from=reuse_release_from,
+            workspace=workspace,
+        )
+        key = idempotency_key or auto_idempotency_key("res", seed_payload)
+        submission = ResearchCreate(
+            name=name,
+            idempotency_key=key,
+            source=resolved_source,
+            project=resolved_project,
+            strategy_id=resolved_id,
+            parameters=parameters,
+            reuse_release_from_job_id=reuse_release_from,
+            trusted_local_code=True,
+        )
+        body = submission.model_dump(mode="json")
+        return await _submit(
+            body,
+            "research",
+            headers=_workspace_headers(workspace),
+            wait_seconds=wait_seconds,
+            preview_rows=preview_rows,
+        )
+
     @tool(read=False)
     async def run_factor(
         factor_id: Annotated[str, Field(min_length=1, max_length=100)],
@@ -742,9 +860,10 @@ def create_server(backend):
         run_id: JobID | None = None,
         idempotency_key: Key | None = None,
         benchmark: str = "frozen",
+        preview_rows: Annotated[int, Field(ge=0, le=200)] = 20,
         wait_seconds: WaitSeconds = 0.0,
     ) -> dict[str, Any]:
-        """Get unified run state, progress, 20 returns-v2 metrics (or factor summary), or failure diagnostics + strategy logs.
+        """Get unified run state, progress, research outputs (`result_url`, `conclusions`, `metrics`, `tables` with `total_rows`/`returned_rows`), 20 returns-v2 backtest metrics, factor summary, or failure diagnostics.
 
         Look up by run_id or idempotency_key without needing a family parameter.
         """
@@ -763,21 +882,24 @@ def create_server(backend):
                 )
             run_id = job["job_id"]
         if wait_seconds > 0:
-            return await _wait_for_run(run_id, wait_seconds, benchmark=benchmark)
+            return await _wait_for_run(
+                run_id, wait_seconds, benchmark=benchmark, preview_rows=preview_rows
+            )
         fam, job = await _fetch_job(run_id)
-        return await _enrich_run(fam, job, benchmark=benchmark)
+        return await _enrich_run(fam, job, benchmark=benchmark, preview_rows=preview_rows)
 
     @tool()
     async def get_run_details(
         run_id: JobID,
         section: Section = "trades",
+        table_index: Annotated[int, Field(ge=0)] = 0,
         benchmark: str = "frozen",
         limit: PageSize = 50,
         cursor: Cursor | None = None,
     ) -> dict[str, Any]:
-        """Page detailed run records (trades, positions, equity, orders, strategy_logs, analysis_series, factor_values, ic, system_logs).
+        """Page detailed run records (trades, positions, equity, orders, strategy_logs, analysis_series, research_tables, research_logs, factor_values, ic, system_logs).
 
-        Works without a family parameter, and supports strategy_logs even when a Python strategy run failed.
+        For research runs, use section='research_tables' (with table_index=0, 1, ...) to page full table rows or section='research_logs' for print/log output.
         """
         family, job = await _fetch_job(run_id)
         prefix = PREFIXES.get(family, "/api/v1/history")
@@ -788,8 +910,10 @@ def create_server(backend):
 
         state = job.get("display_status") or job.get("status")
         if state != "succeeded" or not job.get("result"):
-            rows = result_rows(None, family, section, error=job.get("error"))
-            return page(rows, [family, run_id, section, "failed"], limit, cursor)
+            rows = result_rows(
+                None, family, section, error=job.get("error"), table_index=table_index
+            )
+            return page(rows, [family, run_id, section, table_index, "failed"], limit, cursor)
 
         snap = (job.get("result") or {}).get("snapshot_sha256")
         result = await backend.cached_get(
@@ -804,19 +928,26 @@ def create_server(backend):
                 ana_path,
                 params={"analysis_version": "returns-v2", "benchmark": benchmark},
             )
-        rows = result_rows(result, family, section, analysis=analysis, error=job.get("error"))
-        identity = [family, run_id, section, digest(result)]
+        rows = result_rows(
+            result,
+            family,
+            section,
+            analysis=analysis,
+            error=job.get("error"),
+            table_index=table_index,
+        )
+        identity = [family, run_id, section, table_index, digest(result)]
         return page(rows, identity, limit, cursor)
 
     @tool()
     async def list_runs(
-        kind: Literal["all", "python", "factors"] = "all",
+        kind: Literal["all", "python", "research", "factors"] = "all",
         strategy_id: str | None = None,
         state: str | None = None,
         limit: PageSize = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> dict[str, Any]:
-        """List recent backtest and factor runs with their status, parameters, and headline metrics."""
+        """List recent backtest, research, and factor runs with their status, parameters, and headline metrics."""
         if strategy_id is not None:
             resp = await backend.request(
                 "GET",
@@ -839,6 +970,17 @@ def create_server(backend):
                 items=items,
             )
 
+        if kind == "research":
+            resp = await backend.request("GET", "/api/v1/research/jobs")
+            raw_items = list(resp.get("items", []))
+            if state:
+                raw_items = [
+                    r for r in raw_items if (r.get("display_status") or r.get("status")) == state
+                ]
+            sliced = raw_items[offset : offset + limit]
+            items = [run_view(r, family="research") for r in sliced]
+            return dict(total=len(raw_items), offset=offset, limit=limit, items=items)
+
         params = {"family": kind} if kind in {"python", "factors"} else None
         resp = await backend.request("GET", "/api/v1/history/jobs", params=params)
         raw_items = list(resp.get("items", []))
@@ -856,7 +998,7 @@ def create_server(backend):
         run_ids: Annotated[list[JobID], Field(min_length=2, max_length=10)],
         benchmark: str = "frozen",
     ) -> dict[str, Any]:
-        """Compare 2-10 runs side-by-side across parameters, returns-v2 performance metrics, or factor IC summaries."""
+        """Compare 2-10 runs side-by-side across parameters, research metrics, returns-v2 backtest metrics, or factor IC summaries."""
         runs = []
         for rid in run_ids:
             fam, job = await _fetch_job(rid)
@@ -878,6 +1020,8 @@ def create_server(backend):
                 name=sub.get("name"),
                 family=r["family"],
                 state=r["state"],
+                result_url=r.get("result_url"),
+                release=r.get("release"),
                 frequency=sub.get("frequency"),
                 start_date=sub.get("start_date"),
                 end_date=sub.get("end_date"),
@@ -897,7 +1041,7 @@ def create_server(backend):
 
     @tool(read=False, destructive=True)
     async def cancel_run(run_id: JobID) -> dict[str, Any]:
-        """Request cancellation of a queued or running Python backtest or factor job by run_id."""
+        """Request cancellation of a queued or running Python backtest, research, or factor job by run_id."""
         family, _ = await _fetch_job(run_id)
         if family in {"portfolio", "daily"}:
             raise ResearchError("TASK_FAMILY_RETIRED", "Historical tasks are read-only")

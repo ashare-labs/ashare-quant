@@ -30,7 +30,7 @@ def mount(app, store, *, jobs=None):
 
     @app.middleware("http")
     async def local_tasks(request, call_next):
-        scoped = request.url.path.startswith(("/api/v1/tasks/", "/api/v1/python/", "/api/v1/factors/", "/api/v1/history/"))
+        scoped = request.url.path.startswith(("/api/v1/tasks/", "/api/v1/python/", "/api/v1/research/", "/api/v1/factors/", "/api/v1/history/"))
         if scoped and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             if not trusted_browser_request(request):
                 return JSONResponse(status_code=403, content={"api_version": "v1", "error": {
@@ -56,7 +56,7 @@ def mount(app, store, *, jobs=None):
         return app.state.tasks.service_status()
 
     @app.get("/api/v1/history/jobs")
-    def listing(family: Literal["daily", "portfolio", "python", "factors"] | None = None) -> dict:
+    def listing(family: Literal["daily", "portfolio", "python", "research", "factors"] | None = None) -> dict:
         return history.list(family)
 
     @app.get("/api/v1/history/strategies")

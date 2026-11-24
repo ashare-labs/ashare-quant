@@ -62,6 +62,7 @@ def catalogue_valid(value):
 async def capabilities(backend):
     config = await backend.optional("/api/v1/product/config")
     python = await backend.optional("/api/v1/python/catalogue")
+    research = await backend.optional("/api/v1/research/catalogue")
     schema = await backend.optional("/api/v1/openapi.json")
     document = schema.get("value", {})
     paths = document.get("paths", {})
@@ -81,6 +82,7 @@ async def capabilities(backend):
         and isinstance(source_value.get("items"), list)
     )
     py_val = python.get("value", {})
+    res_val = research.get("value", {})
     daily_ready = bool(daily_contract(document, py_val))
     minute_ready = bool(
         python["available"]
@@ -88,11 +90,18 @@ async def capabilities(backend):
         and valid_environment(py_val.get("environment_id"))
         and py_val.get("data_status", {}).get("status") != "unavailable"
     )
+    research_ready = bool(
+        research["available"]
+        and "/api/v1/research/jobs" in paths
+        and valid_environment(res_val.get("environment_id"))
+        and res_val.get("data_status", {}).get("status") != "unavailable"
+    )
     return dict(
         adapter_version="research-mcp.v2.0",
         backend_openapi_sha256=digest(document) if schema["available"] else None,
         product=config,
         python_minute=python,
+        research=research,
         factor_sources=source_value.get("items", []) if factor_ready else [],
         task_families={
             family: {
@@ -100,6 +109,8 @@ async def capabilities(backend):
                 "submission_enabled": (
                     factor_ready
                     if family == "factors"
+                    else research_ready
+                    if family == "research"
                     else daily_ready
                     if family == "python_daily"
                     else minute_ready
@@ -109,6 +120,8 @@ async def capabilities(backend):
                 "available": (
                     factor_ready
                     if family == "factors"
+                    else research_ready
+                    if family == "research"
                     else daily_ready
                     if family == "python_daily"
                     else prefix + "/jobs" in paths
@@ -129,6 +142,13 @@ async def capabilities(backend):
                 reason=None
                 if daily_ready
                 else "Daily Python schema and live frequency declaration required",
+            ),
+            "research": dict(
+                available=research_ready,
+                data_availability=res_val.get("data_availability") if research_ready else None,
+                reason=None
+                if research_ready
+                else "Research Python catalogue and configured formal market release required",
             ),
             "factors": dict(
                 discovered_paths=factor_paths,
@@ -196,6 +216,7 @@ async def environment_view(backend, *, detail: bool = False):
         extensions={
             "python_minute": raw["extensions"]["python_minute"],
             "python_daily": raw["extensions"]["python_daily"],
+            "research": raw["extensions"]["research"],
             "factors": {
                 **raw["extensions"]["factors"],
                 "sources": compact_sources,
@@ -204,10 +225,12 @@ async def environment_view(backend, *, detail: bool = False):
         limits=raw["adapter_limits"],
         resources=[
             "aquant://api-reference",
+            "aquant://research-reference",
             "aquant://model-notes",
             "aquant://templates/daily_rebalance",
             "aquant://templates/minute_timing",
             "aquant://templates/multi_file_project",
+            "aquant://templates/dividend_research",
         ],
     )
     if detail:

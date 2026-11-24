@@ -41,6 +41,13 @@
       "uri": "aquant://api-reference"
     },
     {
+      "description": "Complete reference for one-shot research scripts (`run_research`), corporate dividend/calendar queries, and structured output blocks.",
+      "mimeType": "text/markdown",
+      "name": "aquant_research_reference",
+      "title": "aquant.research Python Research SDK Reference",
+      "uri": "aquant://research-reference"
+    },
+    {
       "description": "Matching rules (1d vs 1m), price adjustment (fq), A-share T+1/lot rules, and data provenance notes.",
       "mimeType": "text/markdown",
       "name": "aquant_model_notes",
@@ -67,6 +74,13 @@
       "name": "template_multi_file_project",
       "title": "Template: multi_file_project",
       "uri": "aquant://templates/multi_file_project"
+    },
+    {
+      "description": "Ready-to-run aquant template (dividend_research)",
+      "mimeType": "text/x-python",
+      "name": "template_dividend_research",
+      "title": "Template: dividend_research",
+      "uri": "aquant://templates/dividend_research"
     }
   ],
   "schema": "research-mcp.tools.v2",
@@ -687,6 +701,162 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Run an independent one-shot Python research script (`from aquant.research import *`) without virtual account or fake backtest records.\n\n        Binds the formal market release (or reuses the exact pinned release of `reuse_release_from` for controlled comparisons),\n        waits up to `wait_seconds` by default, and returns `job_id`, `result_url`, `conclusions`, full `metrics`,\n        `tables` (each reporting both `total_rows` and `returned_rows`), `charts` metadata, or actionable `failure` traceback.\n        ",
+      "inputSchema": {
+        "$defs": {
+          "PythonProject": {
+            "additionalProperties": false,
+            "properties": {
+              "entrypoint": {
+                "minLength": 1,
+                "title": "Entrypoint",
+                "type": "string"
+              },
+              "files": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "minProperties": 1,
+                "title": "Files",
+                "type": "object"
+              },
+              "project_id": {
+                "pattern": "^aqproj-[0-9a-f]{32}$",
+                "title": "Project Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project_id",
+              "entrypoint",
+              "files"
+            ],
+            "title": "PythonProject",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 96,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idempotency Key"
+          },
+          "name": {
+            "default": "研究运行",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          },
+          "preview_rows": {
+            "default": 20,
+            "maximum": 200,
+            "minimum": 0,
+            "title": "Preview Rows",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PythonProject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reuse_release_from": {
+            "anyOf": [
+              {
+                "pattern": "^m2job-[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reuse Release From"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "strategy_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Strategy Ref"
+          },
+          "wait_seconds": {
+            "default": 30.0,
+            "maximum": 120.0,
+            "minimum": 0.0,
+            "title": "Wait Seconds",
+            "type": "number"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace"
+          }
+        },
+        "title": "run_researchArguments",
+        "type": "object"
+      },
+      "name": "run_research",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "run_researchDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
@@ -936,7 +1106,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Get unified run state, progress, 20 returns-v2 metrics (or factor summary), or failure diagnostics + strategy logs.\n\n        Look up by run_id or idempotency_key without needing a family parameter.\n        ",
+      "description": "Get unified run state, progress, research outputs (`result_url`, `conclusions`, `metrics`, `tables` with `total_rows`/`returned_rows`), 20 returns-v2 backtest metrics, factor summary, or failure diagnostics.\n\n        Look up by run_id or idempotency_key without needing a family parameter.\n        ",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -959,6 +1129,13 @@
             ],
             "default": null,
             "title": "Idempotency Key"
+          },
+          "preview_rows": {
+            "default": 20,
+            "maximum": 200,
+            "minimum": 0,
+            "title": "Preview Rows",
+            "type": "integer"
           },
           "run_id": {
             "anyOf": [
@@ -998,7 +1175,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Page detailed run records (trades, positions, equity, orders, strategy_logs, analysis_series, factor_values, ic, system_logs).\n\n        Works without a family parameter, and supports strategy_logs even when a Python strategy run failed.\n        ",
+      "description": "Page detailed run records (trades, positions, equity, orders, strategy_logs, analysis_series, research_tables, research_logs, factor_values, ic, system_logs).\n\n        For research runs, use section='research_tables' (with table_index=0, 1, ...) to page full table rows or section='research_logs' for print/log output.\n        ",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1044,6 +1221,10 @@
               "drawdowns",
               "monthly",
               "rolling",
+              "research_blocks",
+              "research_tables",
+              "research_logs",
+              "research_provenance",
               "factor_values",
               "evaluation",
               "evaluation_summary",
@@ -1059,6 +1240,12 @@
             ],
             "title": "Section",
             "type": "string"
+          },
+          "table_index": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Table Index",
+            "type": "integer"
           }
         },
         "required": [
@@ -1081,7 +1268,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List recent backtest and factor runs with their status, parameters, and headline metrics.",
+      "description": "List recent backtest, research, and factor runs with their status, parameters, and headline metrics.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1090,6 +1277,7 @@
             "enum": [
               "all",
               "python",
+              "research",
               "factors"
             ],
             "title": "Kind",
@@ -1150,7 +1338,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Compare 2-10 runs side-by-side across parameters, returns-v2 performance metrics, or factor IC summaries.",
+      "description": "Compare 2-10 runs side-by-side across parameters, research metrics, returns-v2 backtest metrics, or factor IC summaries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1190,7 +1378,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Request cancellation of a queued or running Python backtest or factor job by run_id.",
+      "description": "Request cancellation of a queued or running Python backtest, research, or factor job by run_id.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

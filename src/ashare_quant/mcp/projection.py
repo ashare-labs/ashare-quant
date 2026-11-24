@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from ashare_quant.mcp.client import ResearchError
+from ashare_quant.mcp.client import ResearchError, research_result_url
 
 OMITTED_METADATA_KEYS = {
     "root",
@@ -30,6 +30,8 @@ def sanitize_text(text: str) -> str:
         raw = match.group(0)
         if raw.endswith("/strategy.py"):
             return "strategy.py"
+        if raw.endswith("/research.py"):
+            return "research.py"
         if "/source/" in raw:
             return raw.split("/source/", 1)[1]
         return "<local-path>"
@@ -150,6 +152,7 @@ def clean_traceback(raw: str | None) -> list[str]:
 
 
 PYTHON_SECTIONS = ["trades", "positions", "equity", "orders", "strategy_logs"]
+RESEARCH_SECTIONS = ["research_tables", "research_blocks", "research_logs", "research_provenance"]
 ANALYSIS_SECTIONS = ["analysis_series", "drawdowns", "monthly", "rolling"]
 EVALUATION_SECTIONS = [
     "evaluation",
@@ -182,6 +185,10 @@ def sections(value, family, *, has_analysis: bool = False, has_error_logs: bool 
             out.append("system_logs")
             return out
         return (["strategy_logs"] if has_error_logs else []) + ["system_logs"]
+    if norm_family == "research":
+        if value is not None:
+            return [*RESEARCH_SECTIONS, "system_logs"]
+        return (["research_logs"] if has_error_logs else []) + ["system_logs"]
     if norm_family == "factors":
         if value is not None:
             return (
@@ -193,7 +200,110 @@ def sections(value, family, *, has_analysis: bool = False, has_error_logs: bool 
     return ["system_logs"]
 
 
-def run_view(value: dict, *, family: str | None = None, result: dict | None = None, analysis: dict | None = None):
+def project_research_outputs(result: dict, *, preview_rows: int = 20) -> dict:
+    blocks = result.get("blocks") or []
+    conclusions: list[dict] = []
+    metrics: list[dict] = []
+    tables: list[dict] = []
+    charts: list[dict] = []
+    remaining_table_bytes = 48 * 1024
+    remaining_text_bytes = 24 * 1024
+    table_idx = 0
+
+    for idx, block in enumerate(blocks):
+        kind = block.get("kind")
+        if kind == "text":
+            raw_content = str(block.get("content", ""))
+            encoded = raw_content.encode("utf-8")
+            truncated = False
+            if len(encoded) > remaining_text_bytes:
+                raw_content = encoded[: max(0, remaining_text_bytes)].decode("utf-8", errors="ignore")
+                truncated = True
+            remaining_text_bytes = max(0, remaining_text_bytes - len(raw_content.encode("utf-8")))
+            item: dict = {"block_index": idx, "content": sanitize_text(raw_content)}
+            if block.get("title"):
+                item["title"] = block["title"]
+            if truncated:
+                item["truncated"] = True
+            conclusions.append(item)
+        elif kind == "metrics":
+            for m in block.get("items") or []:
+                m_item: dict = {"name": m["name"], "value": m["value"]}
+                if m.get("unit"):
+                    m_item["unit"] = m["unit"]
+                if m.get("note"):
+                    m_item["note"] = m["note"]
+                metrics.append(m_item)
+        elif kind == "table":
+            all_rows = list(block.get("rows") or [])
+            total_rows = int(block.get("row_count", len(all_rows)))
+            preview: list[dict] = []
+            for row in all_rows[: max(0, preview_rows)]:
+                row_bytes = len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+                if preview and row_bytes > remaining_table_bytes:
+                    break
+                if row_bytes <= remaining_table_bytes:
+                    preview.append(row)
+                    remaining_table_bytes -= row_bytes
+                else:
+                    break
+            returned_rows = len(preview)
+            t_item: dict = {
+                "table_index": table_idx,
+                "block_index": idx,
+                "title": block.get("title"),
+                "note": block.get("note"),
+                "columns": block.get("columns") or [],
+                "total_rows": total_rows,
+                "returned_rows": returned_rows,
+                "truncated": total_rows > returned_rows,
+                "rows": preview,
+            }
+            tables.append(t_item)
+            table_idx += 1
+        elif kind == "chart":
+            charts.append(
+                {
+                    "block_index": idx,
+                    "kind": "chart",
+                    "chart_type": block.get("chart_type"),
+                    "title": block.get("title"),
+                    "note": block.get("note"),
+                    "point_count": len(block.get("categories") or []),
+                    "series_names": [s.get("name") for s in (block.get("series") or [])],
+                    "y_unit": block.get("y_unit"),
+                }
+            )
+        elif kind == "figure":
+            charts.append(
+                {
+                    "block_index": idx,
+                    "kind": "figure",
+                    "media_type": block.get("media_type"),
+                    "title": block.get("title"),
+                    "note": block.get("note"),
+                    "byte_length": block.get("byte_length"),
+                }
+            )
+
+    return {
+        "conclusions": conclusions,
+        "metrics": metrics,
+        "tables": tables,
+        "charts": charts,
+        "log_count": len(result.get("logs") or []),
+    }
+
+
+def run_view(
+    value: dict,
+    *,
+    family: str | None = None,
+    result: dict | None = None,
+    analysis: dict | None = None,
+    preview_rows: int = 20,
+    web_url: str | None = None,
+):
     request = value.get("request", {})
     norm_family = _normalize_family(family or value.get("family"), request)
     state = value.get("display_status") or value.get("status") or "unknown"
@@ -211,6 +321,7 @@ def run_view(value: dict, *, family: str | None = None, result: dict | None = No
             "frequency",
             "initial_cash",
             "parameters",
+            "reuse_release_from_job_id",
             "warmup_sessions",
             "factor_id",
             "definition",
@@ -247,7 +358,9 @@ def run_view(value: dict, *, family: str | None = None, result: dict | None = No
         }
 
     error = value.get("error")
-    has_error_logs = bool(isinstance(error, dict) and error.get("strategy_logs"))
+    has_error_logs = bool(
+        isinstance(error, dict) and (error.get("strategy_logs") or error.get("research_logs"))
+    )
     out = {
         "job_id": value["job_id"],
         "family": norm_family,
@@ -264,6 +377,24 @@ def run_view(value: dict, *, family: str | None = None, result: dict | None = No
             has_error_logs=has_error_logs,
         ),
     }
+    if norm_family == "research":
+        out["result_url"] = research_result_url(value["job_id"], web_url)
+        raw_rel = (result or {}).get("release") or value.get("release")
+        if isinstance(raw_rel, dict) and raw_rel.get("release_id"):
+            out["release"] = {
+                "release_id": raw_rel["release_id"],
+                "manifest_sha256": raw_rel.get("manifest_sha256"),
+            }
+        reused = (
+            (result or {}).get("reused_release_from_job_id")
+            or value.get("reused_release_from_job_id")
+            or request.get("reuse_release_from_job_id")
+        )
+        if reused:
+            out["reused_release_from_job_id"] = reused
+    elif value.get("summary") is not None and result is None:
+        out["summary"] = value["summary"]
+
     if progress:
         out["progress"] = progress
     if value.get("read_only"):
@@ -272,7 +403,9 @@ def run_view(value: dict, *, family: str | None = None, result: dict | None = No
     if result is not None:
         out["result_sha256"] = digest(result)
         out["summary"] = result.get("summary")
-        if norm_family == "factors":
+        if norm_family == "research":
+            out.update(project_research_outputs(result, preview_rows=preview_rows))
+        elif norm_family == "factors":
             out["factor"] = compact(result.get("factor"))
             eval_block = result.get("evaluation") or {}
             if eval_block:
@@ -294,19 +427,36 @@ def run_view(value: dict, *, family: str | None = None, result: dict | None = No
                 out["costs"] = compact(analysis["costs"])
             if analysis.get("trading"):
                 out["trading"] = compact(analysis["trading"])
+    elif norm_family == "research" and value.get("summary") is not None:
+        out["summary"] = value["summary"]
 
     if isinstance(error, dict) and error:
-        logs = error.get("strategy_logs") or []
-        out["failure"] = {
-            "code": error.get("code"),
-            "cause_code": error.get("cause_code"),
-            "file": error.get("source_file"),
-            "line": error.get("source_line"),
-            "message": sanitize_text(str(error.get("message", ""))),
-            "user_traceback": clean_traceback(error.get("traceback")),
-            "last_strategy_logs": logs[-50:],
-            "hint": "Inspect user_traceback and last_strategy_logs; run check_strategy(source=...) before resubmitting.",
-        }
+        if norm_family == "research":
+            r_logs = error.get("research_logs") or []
+            raw_tb = error.get("user_traceback") or error.get("traceback") or ""
+            out["failure"] = {
+                "code": error.get("code"),
+                "cause_code": error.get("cause_code"),
+                "file": error.get("source_file"),
+                "line": error.get("source_line"),
+                "message": sanitize_text(str(error.get("message", ""))),
+                "user_traceback": clean_traceback(raw_tb),
+                "traceback": sanitize_text(str(raw_tb))[-4000:] if raw_tb else None,
+                "last_research_logs": r_logs[-50:],
+                "hint": "Inspect file, line, traceback, and last_research_logs, then fix the script and call run_research() again.",
+            }
+        else:
+            logs = error.get("strategy_logs") or []
+            out["failure"] = {
+                "code": error.get("code"),
+                "cause_code": error.get("cause_code"),
+                "file": error.get("source_file"),
+                "line": error.get("source_line"),
+                "message": sanitize_text(str(error.get("message", ""))),
+                "user_traceback": clean_traceback(error.get("traceback")),
+                "last_strategy_logs": logs[-50:],
+                "hint": "Inspect user_traceback and last_strategy_logs; run check_strategy(source=...) before resubmitting.",
+            }
     return out
 
 
@@ -332,6 +482,7 @@ def result_rows(
     analysis: dict | None = None,
     error: dict | None = None,
     system_logs: list | None = None,
+    table_index: int = 0,
 ):
     norm_family = _normalize_family(family)
     if section == "system_logs" and system_logs is not None:
@@ -339,23 +490,64 @@ def result_rows(
     if section == "strategy_logs" and value is None and isinstance(error, dict):
         if "strategy_logs" in error:
             return list(error.get("strategy_logs") or [])
+    if section == "research_logs" and value is None and isinstance(error, dict):
+        if "research_logs" in error:
+            return list(error.get("research_logs") or [])
     if value is None:
         raise ResearchError(
             "M2_JOB_RESULT_NOT_READY",
             "Run has no published result for this section",
-            hint="If the run failed, inspect get_run() failure diagnostics or request section='strategy_logs' / 'system_logs'.",
+            hint="If the run failed, inspect get_run() failure diagnostics or request section='strategy_logs' / 'research_logs' / 'system_logs'.",
         )
     available = sections(
         value,
         norm_family,
         has_analysis=analysis is not None,
-        has_error_logs=bool(isinstance(error, dict) and error.get("strategy_logs")),
+        has_error_logs=bool(
+            isinstance(error, dict) and (error.get("strategy_logs") or error.get("research_logs"))
+        ),
     )
     if section not in available:
         raise ResearchError(
             "RESULT_SECTION_UNAVAILABLE",
             f"Section '{section}' is unavailable for this run (available: {', '.join(available)})",
         )
+    if norm_family == "research":
+        if section == "research_logs":
+            return list(value.get("logs") or [])
+        if section == "research_provenance":
+            return [compact(value.get("provenance") or {})]
+        if section == "research_blocks":
+            sanitized = []
+            for idx, b in enumerate(value.get("blocks") or []):
+                if b.get("kind") == "figure":
+                    sanitized.append(
+                        {
+                            "block_index": idx,
+                            **{k: v for k, v in b.items() if k != "data_base64"},
+                        }
+                    )
+                elif b.get("kind") == "table":
+                    sanitized.append(
+                        {
+                            "block_index": idx,
+                            **{k: v for k, v in b.items() if k != "rows"},
+                            "hint": "Use section='research_tables' with table_index to page rows.",
+                        }
+                    )
+                else:
+                    sanitized.append({"block_index": idx, **b})
+            return sanitized
+        if section == "research_tables":
+            tables = [b for b in (value.get("blocks") or []) if b.get("kind") == "table"]
+            if not tables:
+                return []
+            if table_index < 0 or table_index >= len(tables):
+                raise ResearchError(
+                    "TABLE_INDEX_OUT_OF_RANGE",
+                    f"table_index {table_index} out of range (run produced {len(tables)} table(s))",
+                )
+            return list(tables[table_index].get("rows") or [])
     if norm_family == "factors":
         if section == "factor_values":
             return value["rows"]

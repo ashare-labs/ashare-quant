@@ -1,6 +1,7 @@
 """Fixed-origin, bounded HTTP client. No filesystem, SQL, shell or arbitrary routes."""
 
 import json
+import os
 from collections import OrderedDict
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -10,10 +11,26 @@ import httpx
 PREFIXES = {
     "python_minute": "/api/v1/python",
     "python_daily": "/api/v1/python",
+    "research": "/api/v1/research",
     "factors": "/api/v1/factors",
     "portfolio": "/api/v1/history",
     "daily": "/api/v1/history",
 }
+DEFAULT_WEB_URL = "http://127.0.0.1:41846"
+
+
+def resolve_web_url(explicit: str | None = None) -> str:
+    raw = (
+        explicit
+        or os.environ.get("QUANT_WEB_URL")
+        or os.environ.get("ASHARE_WEB_URL")
+        or DEFAULT_WEB_URL
+    ).strip()
+    return raw.rstrip("/")
+
+
+def research_result_url(job_id: str, web_url: str | None = None) -> str:
+    return f"{resolve_web_url(web_url)}/research-results.html?job={job_id}"
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 CACHE_CAPACITY = 4
 
@@ -21,8 +38,10 @@ CACHE_CAPACITY = 4
 def _error_hint(code: str, status: int, method: str) -> str:
     if code == "M2_JOB_RESULT_NOT_READY":
         return "Run has not produced a published result yet; call get_run with wait_seconds>0 or inspect failure diagnostics."
-    if code in {"PYTHON_SYNTAX_ERROR", "AQUANT_LEGACY_IMPORT", "AQUANT_INITIALIZE_REQUIRED"}:
-        return "Call check_strategy first to validate syntax, aquant imports, and lifecycle functions."
+    if code in {"PYTHON_SYNTAX_ERROR", "RESEARCH_SYNTAX_ERROR", "AQUANT_LEGACY_IMPORT", "AQUANT_INITIALIZE_REQUIRED"}:
+        return "Validate Python syntax and imports before submitting."
+    if code == "RESEARCH_BACKTEST_API_UNSUPPORTED":
+        return "Simulated orders and account matching require run_backtest(), not run_research()."
     if code in {"M2_JOB_NOT_FOUND", "HISTORY_NOT_FOUND"} or status == 404:
         return "Verify run_id via list_runs() or pass idempotency_key to get_run()."
     if status in {429, 503}:
