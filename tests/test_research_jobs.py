@@ -363,19 +363,24 @@ plt.close(fig)
 """
 
 
-def _configure_app_release(app, release_holder: dict, monkeypatch):
+def _configure_app_release(app, release_holder: dict, monkeypatch, *, data_root=None):
     def _product_call(fn):
         return fn(SimpleNamespace(release=release_holder["current"]))
 
+    resolved_root = data_root or app.state.research_jobs.repo.store.path.parent
+    cfg = SimpleNamespace(
+        document={"profiles": {"product": {}}},
+        profile="product",
+        data_root=resolved_root,
+    )
     product = SimpleNamespace(
         call=_product_call,
-        configured=lambda: SimpleNamespace(document={"profiles": {"product": {}}}, profile="product"),
-        local_configured=lambda: SimpleNamespace(document={"profiles": {"product": {}}}, profile="product"),
+        configured=lambda: cfg,
+        local_configured=lambda: cfg,
     )
     app.state.product = product
     app.state.research_jobs.product = product
     app.state.python_jobs.product = product
-    monkeypatch.setattr(app.state.research_jobs, "environment", lambda **_: "b" * 64)
     monkeypatch.setattr(app.state.python_jobs, "environment", lambda **_: "a" * 64)
 
 
@@ -509,23 +514,36 @@ def test_changjiang_power_5y_dividend_research_mcp_and_release_reuse(tmp_path, m
                             app.state.research_catalogue_read
                         )()
 
-                        # Default re-run binds current formal release (v2)
+                        # Default re-run with IDENTICAL name, source, parameters and omitted idempotency_key
+                        # MUST run a fresh task bound to current formal release (v2), never returning old v1 job!
                         res_v2 = await call(
                             client,
                             "run_research",
-                            name="长江电力新版数据重跑",
+                            name="长江电力过去五年含分红回报与历年分红明细",
                             source=DIVIDEND_RESEARCH_SCRIPT,
                             parameters=params_600900,
                             wait_seconds=30.0,
                         )
+                        assert res_v2["job_id"] != job_id
                         assert res_v2["release"]["release_id"] == release_v2.release_id
                         assert res_v2["metrics"][0]["value"] != "10.79%"
+
+                        # Repeating again on the same v2 release still deduplicates idempotently
+                        res_v2_dup = await call(
+                            client,
+                            "run_research",
+                            name="长江电力过去五年含分红回报与历年分红明细",
+                            source=DIVIDEND_RESEARCH_SCRIPT,
+                            parameters=params_600900,
+                            wait_seconds=30.0,
+                        )
+                        assert res_v2_dup["job_id"] == res_v2["job_id"]
 
                         # Explicit reuse_release_from pins original release (v1) and reproduces 10.79%
                         res_pinned = await call(
                             client,
                             "run_research",
-                            name="长江电力锁版本对比重跑",
+                            name="长江电力过去五年含分红回报与历年分红明细",
                             source=DIVIDEND_RESEARCH_SCRIPT,
                             parameters=params_600900,
                             reuse_release_from=job_id,
@@ -583,6 +601,34 @@ def test_research_backtest_api_guard_and_failure_traceback(tmp_path, fixed_relea
     assert 'File "research.py", line 3' in err["user_traceback"]
     assert err["research_logs"][0]["message"] == "before order"
 
+    # Historical job view exposes pinned formal release even when failed or cancelled (no published result)
+    expected_release = {
+        "release_id": release.release_id,
+        "manifest_sha256": str(release.sha256),
+    }
+    failed_hist = client.get(f"/api/v1/history/jobs/{bad_id}").json()
+    assert failed_hist["status"] == "failed"
+    assert failed_hist["result"] is None
+    assert failed_hist["release"] == expected_release
+
+    cancel_create = client.post(
+        "/api/v1/research/jobs",
+        json={
+            "name": "待取消研究任务",
+            "idempotency_key": "res-to-cancel",
+            "source": "from aquant.research import *\nemit_metric('x', 1)\n",
+            "parameters": {"security": "600000.XSHG"},
+        },
+    )
+    assert cancel_create.status_code == 201
+    cancel_id = cancel_create.json()["job_id"]
+    cancelled = client.post(f"/api/v1/research/jobs/{cancel_id}/cancel", json={}).json()
+    assert cancelled["status"] == "cancelled"
+    cancelled_hist = client.get(f"/api/v1/history/jobs/{cancel_id}").json()
+    assert cancelled_hist["status"] == "cancelled"
+    assert cancelled_hist["result"] is None
+    assert cancelled_hist["release"] == expected_release
+
     # 2. Nested non-flat parameters are rejected at HTTP 422
     nested_resp = client.post(
         "/api/v1/research/jobs",
@@ -638,4 +684,295 @@ emit_figure('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><re
                     assert completed["charts"][0]["media_type"] == "image/svg+xml"
 
             asyncio.run(scenario())
+
+
+def test_research_large_30k_row_table_mcp_summary_polling_and_paged_details(
+    tmp_path, fixed_release, monkeypatch
+):
+    """Regression for Finding 1: a 30,000-row table exceeding 32 MiB never breaks MCP run_research/get_run/get_run_details."""
+    release, _ = fixed_release
+    app = create_app(str(tmp_path / "control.sqlite3"), diagnostics_configuration={})
+    release_holder = {"current": release}
+    _configure_app_release(app, release_holder, monkeypatch)
+
+    script = """from aquant.research import *
+import pandas as pd
+
+n = int(get_param("rows", 30000))
+pad = "X" * 1150
+df = pd.DataFrame({
+    "row_id": list(range(n)),
+    "security": ["600000.XSHG" if i % 2 == 0 else "000001.XSHE" for i in range(n)],
+    "score": [round(i * 0.001, 4) for i in range(n)],
+    "detail": [f"row-{i:05d}-{pad}" for i in range(n)],
+})
+emit_text("三万行全样本扫描已完成，MCP 仅拉取有界摘要。", title="结论与口径说明")
+emit_metric("样本总行数", n, unit="行")
+emit_table(df, title="三万行样本大表")
+"""
+    stop_worker = threading.Event()
+
+    def background_worker():
+        while not stop_worker.is_set():
+            if not work_one(app.state.tasks):
+                time.sleep(0.03)
+
+    worker_thread = threading.Thread(target=background_worker, daemon=True)
+    worker_thread.start()
+
+    try:
+        with serving(app) as url:
+            backend = Backend(Settings(url))
+            mcp = create_server(backend)
+            with serving(
+                mcp.streamable_http_app(stateless_http=True, json_response=True)
+            ) as mcp_url:
+
+                async def scenario():
+                    async with Client(mcp_url + "/mcp") as client:
+                        res = await call(
+                            client,
+                            "run_research",
+                            name="三万行大表回归验证",
+                            source=script,
+                            parameters={"rows": 30000},
+                            preview_rows=20,
+                            wait_seconds=60.0,
+                        )
+                        assert res["state"] == "succeeded", res
+                        job_id = res["job_id"]
+
+                        # Confirm published.json genuinely exceeds MCP Backend's 32 MiB HTTP cap
+                        job_dir = app.state.research_jobs.directory(job_id)
+                        published_size = (job_dir / "published.json").stat().st_size
+                        brief_size = (job_dir / "brief.json").stat().st_size
+                        assert published_size > 35 * 1024 * 1024
+                        assert brief_size <= 512 * 1024
+
+                        # Conclusions, metrics, and bounded preview arrive intact
+                        assert res["conclusions"][0]["content"].startswith("三万行全样本扫描已完成")
+                        assert res["metrics"][0]["name"] == "样本总行数"
+                        assert res["metrics"][0]["value"] == 30000
+                        tbl = res["tables"][0]
+                        assert tbl["total_rows"] == 30000
+                        assert tbl["returned_rows"] == 20
+                        assert tbl["truncated"] is True
+                        assert tbl["rows"][0]["row_id"] == 0
+                        assert tbl["rows"][19]["row_id"] == 19
+
+                        # Polling by run_id (long-running continuation path) also succeeds without pulling /result
+                        polled = await call(
+                            client, "get_run", run_id=job_id, preview_rows=10
+                        )
+                        assert polled["state"] == "succeeded"
+                        assert polled["conclusions"][0]["title"] == "结论与口径说明"
+                        assert polled["tables"][0]["total_rows"] == 30000
+                        assert polled["tables"][0]["returned_rows"] == 10
+                        assert polled["tables"][0]["truncated"] is True
+
+                        # Paging details via section='research_tables' slices server-side <= 64 KiB
+                        page1 = await call(
+                            client,
+                            "get_run_details",
+                            run_id=job_id,
+                            section="research_tables",
+                            table_index=0,
+                            limit=50,
+                        )
+                        assert page1["total"] == 30000
+                        assert page1["offset"] == 0
+                        assert len(page1["items"]) > 0
+                        assert page1["next_cursor"] is not None
+
+                        page2 = await call(
+                            client,
+                            "get_run_details",
+                            run_id=job_id,
+                            section="research_tables",
+                            table_index=0,
+                            limit=50,
+                            cursor=page1["next_cursor"],
+                        )
+                        assert page2["total"] == 30000
+                        assert page2["offset"] == len(page1["items"])
+                        assert page2["items"][0]["row_id"] == len(page1["items"])
+
+                asyncio.run(scenario())
+    finally:
+        stop_worker.set()
+        worker_thread.join(timeout=3)
+
+
+def test_research_reuse_release_preserves_none_or_original_factors_strictly(
+    tmp_path, fixed_release, monkeypatch
+):
+    """Regression for Finding 2b: reuse_release_from never silently attaches current factors when source job had none."""
+    import zipfile
+
+    from ashare_data import Store
+    from ashare_data.providers.cmes import CMESFactorView, import_cmes_factors
+
+    release, days = fixed_release
+    app = create_app(str(tmp_path / "control.sqlite3"), diagnostics_configuration={})
+    release_holder = {"current": release}
+    _configure_app_release(app, release_holder, monkeypatch)
+    assert app.state.research_jobs.history_factors is None
+
+    def _build_factor_binding(subdir: str, factor_scale: str) -> dict:
+        f_root = tmp_path / subdir
+        f_root.mkdir(parents=True, exist_ok=True)
+        hfq_zip = f_root / "hfq.zip"
+        qfq_zip = f_root / "qfq.zip"
+        with zipfile.ZipFile(hfq_zip, "w") as zf:
+            zf.writestr(
+                "SH.600000.csv",
+                f"date,hfq_factor\n{days[-1]},{factor_scale}\n1900-01-01,1\n",
+            )
+        with zipfile.ZipFile(qfq_zip, "w") as zf:
+            zf.writestr(
+                "SH.600000.csv",
+                f"date,qfq_factor\n{days[-1]},1\n1900-01-01,{factor_scale}\n",
+            )
+        store = Store.init(f_root / "factor-store")
+        dataset_id = import_cmes_factors(
+            store,
+            hfq_path=hfq_zip,
+            qfq_path=qfq_zip,
+            members={"600000.XSHG": "SH.600000.csv"},
+            through=days[-1],
+        )
+        view = CMESFactorView(store, dataset_id)
+        return {
+            "root": str(store.root.resolve()),
+            "dataset_id": view.dataset_id,
+            "description": view.describe(),
+        }
+
+    stop_worker = threading.Event()
+
+    def background_worker():
+        while not stop_worker.is_set():
+            if not work_one(app.state.tasks):
+                time.sleep(0.03)
+
+    worker_thread = threading.Thread(target=background_worker, daemon=True)
+    worker_thread.start()
+
+    raw_script = f"""from aquant.research import *
+df = get_price("600000.XSHG", start_date="{days[0]}", end_date="{days[2]}", fields=["close"], fq=None)
+emit_metric("raw_first_close", round(float(df["close"].iloc[0]), 4))
+"""
+    pre_script = f"""from aquant.research import *
+df = get_price("600000.XSHG", start_date="{days[0]}", end_date="{days[-1]}", fields=["close"], fq="pre")
+emit_metric("pre_first_close", round(float(df["close"].iloc[0]), 4))
+"""
+
+    try:
+        with serving(app) as url:
+            backend = Backend(Settings(url))
+            mcp = create_server(backend)
+            with serving(
+                mcp.streamable_http_app(stateless_http=True, json_response=True)
+            ) as mcp_url:
+
+                async def scenario():
+                    async with Client(mcp_url + "/mcp") as client:
+                        # 1. Run job_no_factors when history_factors is None
+                        job_no_factors = await call(
+                            client,
+                            "run_research",
+                            name="无复权因子基线任务",
+                            source=raw_script,
+                            parameters={"security": "600000.XSHG"},
+                            wait_seconds=30.0,
+                        )
+                        assert job_no_factors["state"] == "succeeded"
+
+                        # 2. Configure factor dataset V1 on the current environment
+                        factors_v1 = _build_factor_binding("factors-v1", "2")
+                        app.state.research_jobs.history_factors = factors_v1
+                        app.state.research_catalogue_read = type(
+                            app.state.research_catalogue_read
+                        )()
+
+                        # Omitting idempotency_key with identical raw_script + parameters now runs a fresh job
+                        # because history_factors_dataset_id changed in the formal environment!
+                        job_after_factor_cfg = await call(
+                            client,
+                            "run_research",
+                            name="无复权因子基线任务",
+                            source=raw_script,
+                            parameters={"security": "600000.XSHG"},
+                            wait_seconds=30.0,
+                        )
+                        assert job_after_factor_cfg["job_id"] != job_no_factors["job_id"]
+
+                        # Default new job can query fq='pre' using V1 factors
+                        job_v1_pre = await call(
+                            client,
+                            "run_research",
+                            name="前复权V1任务",
+                            source=pre_script,
+                            parameters={"security": "600000.XSHG"},
+                            wait_seconds=30.0,
+                        )
+                        assert job_v1_pre["state"] == "succeeded"
+                        v1_pre_close = job_v1_pre["metrics"][0]["value"]
+
+                        # 3. Reusing release from job_no_factors MUST keep history_factors=None
+                        # instead of silently substituting current factors_v1!
+                        reused_none = await call(
+                            client,
+                            "run_research",
+                            name="沿用无因子原任务测试前复权",
+                            source=pre_script,
+                            parameters={"security": "600000.XSHG"},
+                            reuse_release_from=job_no_factors["job_id"],
+                            wait_seconds=30.0,
+                        )
+                        assert reused_none["state"] == "failed"
+                        assert reused_none["failure"]["code"] == "RESEARCH_RUN_FAILED"
+                        assert reused_none["failure"]["cause_code"] == "AQUANT_ADJUSTMENT_UNAVAILABLE"
+                        reused_manifest = await backend.request(
+                            "GET",
+                            f"/api/v1/research/jobs/{reused_none['job_id']}/manifest",
+                        )
+                        assert reused_manifest["session"]["history_factors"] is None
+
+                        # 4. Switch current environment to factor dataset V2 (qfq_early=4);
+                        # reusing job_v1_pre MUST preserve V1's frozen factors and exact pre_first_close!
+                        factors_v2 = _build_factor_binding("factors-v2", "4")
+                        app.state.research_jobs.history_factors = factors_v2
+                        app.state.research_catalogue_read = type(
+                            app.state.research_catalogue_read
+                        )()
+
+                        job_v2_pre = await call(
+                            client,
+                            "run_research",
+                            name="前复权V2当前任务",
+                            source=pre_script,
+                            parameters={"security": "600000.XSHG"},
+                            wait_seconds=30.0,
+                        )
+                        assert job_v2_pre["state"] == "succeeded"
+                        assert job_v2_pre["metrics"][0]["value"] != v1_pre_close
+
+                        reused_v1_pre = await call(
+                            client,
+                            "run_research",
+                            name="沿用V1原任务复权对比",
+                            source=pre_script,
+                            parameters={"security": "600000.XSHG"},
+                            reuse_release_from=job_v1_pre["job_id"],
+                            wait_seconds=30.0,
+                        )
+                        assert reused_v1_pre["state"] == "succeeded"
+                        assert reused_v1_pre["metrics"][0]["value"] == v1_pre_close
+
+                asyncio.run(scenario())
+    finally:
+        stop_worker.set()
+        worker_thread.join(timeout=3)
+
 

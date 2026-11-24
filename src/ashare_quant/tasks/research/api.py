@@ -1,6 +1,8 @@
 """HTTP routes for independent Python research runs (`/api/v1/research`)."""
 
-from fastapi import Request
+from typing import Literal
+
+from fastapi import Query, Request
 
 from ashare_quant.contracts import DomainError
 from ashare_quant.product.discovery import DiscoveryRead, discovery_status
@@ -98,6 +100,7 @@ def mount(app, store, configuration=None):
             "data_availability": data_availability,
             "data_status": data_status,
             "history_factors": factors["description"] if factors else None,
+            "history_factors_dataset_id": factors["dataset_id"] if factors else None,
             "resource_budget": jobs.repo.policy.model_dump(mode="json"),
         }
 
@@ -131,3 +134,31 @@ def mount(app, store, configuration=None):
     def result(job_id: JobID) -> ResearchResult:
         jobs.check(jobs.repo.row(job_id))
         return app.state.history.result_response(job_id)
+
+    @app.get(prefix + "/jobs/{job_id}/result/brief")
+    def result_brief(
+        job_id: JobID,
+        preview_rows: int = Query(default=20, ge=0, le=200),
+    ) -> dict:
+        return jobs.brief(job_id, preview_rows=preview_rows)
+
+    @app.get(prefix + "/jobs/{job_id}/result/section")
+    def result_section(
+        job_id: JobID,
+        section: Literal[
+            "research_tables",
+            "research_blocks",
+            "research_logs",
+            "research_provenance",
+        ] = "research_tables",
+        table_index: int = Query(default=0, ge=0),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict:
+        return jobs.section_page(
+            job_id,
+            section=section,
+            table_index=table_index,
+            offset=offset,
+            limit=limit,
+        )

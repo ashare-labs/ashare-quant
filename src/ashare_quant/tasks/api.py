@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 from ashare_quant.access import trusted_browser_request
@@ -78,6 +78,34 @@ def mount(app, store, *, jobs=None):
     @app.get("/api/v1/history/jobs/{job_id}/result")
     def result(job_id: JobID) -> dict:
         return history.result_response(job_id)
+
+    @app.get("/api/v1/history/jobs/{job_id}/result/brief")
+    def research_brief(
+        job_id: JobID,
+        preview_rows: int = Query(default=20, ge=0, le=200),
+    ) -> dict:
+        return history.research_brief(job_id, preview_rows=preview_rows)
+
+    @app.get("/api/v1/history/jobs/{job_id}/result/section")
+    def research_section(
+        job_id: JobID,
+        section: Literal[
+            "research_tables",
+            "research_blocks",
+            "research_logs",
+            "research_provenance",
+        ] = "research_tables",
+        table_index: int = Query(default=0, ge=0),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict:
+        return history.research_section(
+            job_id,
+            section=section,
+            table_index=table_index,
+            offset=offset,
+            limit=limit,
+        )
 
     @app.get("/api/v1/history/jobs/{job_id}/analysis", include_in_schema=False, response_model_exclude_unset=True)
     @app.get("/api/v1/history/jobs/{job_id}/result/analysis", response_model_exclude_unset=True)

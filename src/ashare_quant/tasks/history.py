@@ -51,7 +51,21 @@ class History(TaskService):
         result = json.loads(row["result"]) if row["result"] else None
         if result:
             result = {**result, "href": f"/api/v1/history/jobs/{row['job_id']}/result"}
-        return {
+        raw_rel = manifest.get("release") or (manifest.get("session") or {}).get("release")
+        release_receipt = (
+            {
+                "release_id": raw_rel["release_id"],
+                "manifest_sha256": raw_rel["manifest_sha256"],
+            }
+            if isinstance(raw_rel, dict)
+            and "release_id" in raw_rel
+            and "manifest_sha256" in raw_rel
+            else None
+        )
+        reused_from = manifest.get("reused_release_from_job_id") or (
+            manifest.get("session") or {}
+        ).get("reused_release_from_job_id")
+        out = {
             "job_id": row["job_id"], "family": FAMILIES[manifest["schema_version"]],
             "request": manifest["request"], "status": presentation["display_status"],
             **presentation,
@@ -64,6 +78,11 @@ class History(TaskService):
             "original_service_identity": manifest.get("service_identity"),
             "verification": "frozen_integrity_only",
         }
+        if release_receipt is not None:
+            out["release"] = release_receipt
+        if reused_from is not None:
+            out["reused_release_from_job_id"] = reused_from
+        return out
 
     def list(self, family=None):
         return {"items": [self.view(r) for r in self.repo.rows()
@@ -116,6 +135,61 @@ class History(TaskService):
             security_names = session_security_names(result, session)
         return analyze(result, snapshot_sha256, calculation_version=analysis_version,
                        comparison=selected, security_names=security_names)
+
+    def research_brief(self, job_id, *, preview_rows=20):
+        from ashare_quant.tasks.research.projection import read_research_brief
+
+        row = self.repo.row(job_id)
+        manifest = self.check(row)
+        if FAMILIES[manifest["schema_version"]] != "research":
+            raise DomainError(
+                "RESEARCH_BRIEF_UNSUPPORTED",
+                "Brief projection requires a frozen Python research result",
+                422,
+            )
+        require(
+            row["status"] == "succeeded" and row["result"],
+            "M2_JOB_RESULT_NOT_READY",
+            "Task has no published result",
+        )
+        reference = json.loads(row["result"])
+        require(reference.get("result_id") == job_id, "HISTORY_IDENTITY_CONFLICT")
+        return read_research_brief(
+            self.directory(job_id),
+            job_id,
+            reference.get("snapshot_sha256"),
+            preview_rows=preview_rows,
+        )
+
+    def research_section(
+        self, job_id, *, section="research_tables", table_index=0, offset=0, limit=50
+    ):
+        from ashare_quant.tasks.research.projection import read_research_section_page
+
+        row = self.repo.row(job_id)
+        manifest = self.check(row)
+        if FAMILIES[manifest["schema_version"]] != "research":
+            raise DomainError(
+                "RESEARCH_SECTION_UNSUPPORTED",
+                "Section projection requires a frozen Python research result",
+                422,
+            )
+        require(
+            row["status"] == "succeeded" and row["result"],
+            "M2_JOB_RESULT_NOT_READY",
+            "Task has no published result",
+        )
+        reference = json.loads(row["result"])
+        require(reference.get("result_id") == job_id, "HISTORY_IDENTITY_CONFLICT")
+        return read_research_section_page(
+            self.directory(job_id),
+            job_id,
+            reference.get("snapshot_sha256"),
+            section=section,
+            table_index=table_index,
+            offset=offset,
+            limit=limit,
+        )
 
     @contextmanager
     def result_stream(self, job_id):

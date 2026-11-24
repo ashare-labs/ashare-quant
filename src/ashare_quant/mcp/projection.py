@@ -47,6 +47,52 @@ def digest(value):
     ).hexdigest()
 
 
+def decode_page_cursor(cursor: str | None) -> tuple[str | None, int]:
+    if not cursor:
+        return None, 0
+    try:
+        token = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        offset = token["offset"]
+        snap = token["snapshot"]
+        if not isinstance(snap, str) or type(offset) is not int or offset < 0:
+            raise ValueError()
+        return snap, offset
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ResearchError(
+            "PAGE_CHANGED",
+            "Invalid cursor or source changed; restart this query from the first page",
+        ) from exc
+
+
+def format_section_page(resp: dict, expected_snapshot: str | None) -> dict:
+    snapshot = resp["page_snapshot_sha256"]
+    offset = int(resp["offset"])
+    total = int(resp["total"])
+    if expected_snapshot is not None and (expected_snapshot != snapshot or offset > total):
+        raise ResearchError(
+            "PAGE_CHANGED",
+            "Invalid cursor or source changed; restart this query from the first page",
+        )
+    next_offset = resp.get("next_offset")
+    next_cursor = (
+        base64.urlsafe_b64encode(
+            json.dumps(dict(snapshot=snapshot, offset=next_offset)).encode()
+        ).decode()
+        if next_offset is not None
+        else None
+    )
+    items = resp.get("items") or []
+    if resp.get("section") == "research_provenance":
+        items = [compact(item) for item in items]
+    return dict(
+        items=items,
+        total=total,
+        offset=offset,
+        next_cursor=next_cursor,
+        snapshot_sha256=snapshot,
+    )
+
+
 def page(rows, identity, limit=50, cursor=None):
     snapshot = digest({"identity": identity, "rows": rows})
     offset = 0
@@ -295,11 +341,33 @@ def project_research_outputs(result: dict, *, preview_rows: int = 20) -> dict:
     }
 
 
+def _cap_research_view_bytes(out: dict, max_bytes: int = 112 * 1024) -> dict:
+    """Guarantee MCP response stays comfortably under 128 KiB even on ultra-wide tables."""
+    if len(json.dumps(out, ensure_ascii=False).encode("utf-8")) <= max_bytes:
+        return out
+    tables = out.get("tables") or []
+    while tables and len(json.dumps(out, ensure_ascii=False).encode("utf-8")) > max_bytes:
+        progressed = False
+        for tbl in reversed(tables):
+            rows = tbl.get("rows") or []
+            if rows:
+                rows.pop()
+                tbl["returned_rows"] = len(rows)
+                tbl["truncated"] = int(tbl.get("total_rows", 0)) > len(rows)
+                progressed = True
+                if len(json.dumps(out, ensure_ascii=False).encode("utf-8")) <= max_bytes:
+                    break
+        if not progressed:
+            break
+    return out
+
+
 def run_view(
     value: dict,
     *,
     family: str | None = None,
     result: dict | None = None,
+    research_brief: dict | None = None,
     analysis: dict | None = None,
     preview_rows: int = 20,
     web_url: str | None = None,
@@ -361,6 +429,7 @@ def run_view(
     has_error_logs = bool(
         isinstance(error, dict) and (error.get("strategy_logs") or error.get("research_logs"))
     )
+    effective_result = research_brief if research_brief is not None else result
     out = {
         "job_id": value["job_id"],
         "family": norm_family,
@@ -371,7 +440,7 @@ def run_view(
         "updated_at": value.get("updated_at"),
         "submission": submission,
         "sections": sections(
-            result,
+            effective_result,
             norm_family,
             has_analysis=analysis is not None,
             has_error_logs=has_error_logs,
@@ -379,14 +448,14 @@ def run_view(
     }
     if norm_family == "research":
         out["result_url"] = research_result_url(value["job_id"], web_url)
-        raw_rel = (result or {}).get("release") or value.get("release")
-        if isinstance(raw_rel, dict) and raw_rel.get("release_id"):
+        raw_rel = (effective_result or {}).get("release") or value.get("release")
+        if isinstance(raw_rel, dict) and raw_rel.get("release_id") is not None:
             out["release"] = {
                 "release_id": raw_rel["release_id"],
                 "manifest_sha256": raw_rel.get("manifest_sha256"),
             }
         reused = (
-            (result or {}).get("reused_release_from_job_id")
+            (effective_result or {}).get("reused_release_from_job_id")
             or value.get("reused_release_from_job_id")
             or request.get("reuse_release_from_job_id")
         )
@@ -400,11 +469,30 @@ def run_view(
     if value.get("read_only"):
         out["read_only"] = True
 
-    if result is not None:
+    if norm_family == "research" and research_brief is not None:
+        out["result_sha256"] = research_brief.get("snapshot_sha256")
+        out["summary"] = research_brief.get("summary")
+        out["conclusions"] = [
+            {
+                **c,
+                "content": sanitize_text(str(c.get("content", ""))),
+            }
+            for c in (research_brief.get("conclusions") or [])
+        ]
+        out["metrics"] = list(research_brief.get("metrics") or [])
+        out["tables"] = [
+            {**t, "rows": list(t.get("rows") or [])}
+            for t in (research_brief.get("tables") or [])
+        ]
+        out["charts"] = list(research_brief.get("charts") or [])
+        out["log_count"] = int(research_brief.get("log_count", 0))
+        _cap_research_view_bytes(out)
+    elif result is not None:
         out["result_sha256"] = digest(result)
         out["summary"] = result.get("summary")
         if norm_family == "research":
             out.update(project_research_outputs(result, preview_rows=preview_rows))
+            _cap_research_view_bytes(out)
         elif norm_family == "factors":
             out["factor"] = compact(result.get("factor"))
             eval_block = result.get("evaluation") or {}

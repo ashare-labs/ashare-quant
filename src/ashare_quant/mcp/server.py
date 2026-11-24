@@ -37,7 +37,9 @@ from ashare_quant.mcp.knowledge import analyze_strategy_code, register_knowledge
 from ashare_quant.mcp.projection import (
     ANALYSIS_SECTIONS,
     compact,
+    decode_page_cursor,
     digest,
+    format_section_page,
     page,
     result_rows,
     run_view,
@@ -255,30 +257,42 @@ def create_server(backend):
     ) -> dict[str, Any]:
         state = job.get("display_status") or job.get("status")
         result = None
+        research_brief = None
         analysis = None
         if state == "succeeded" and job.get("result"):
             run_id = job["job_id"]
             snap = (job.get("result") or {}).get("snapshot_sha256")
             prefix = PREFIXES.get(family, "/api/v1/history")
-            res_resp = await backend.cached_get(
-                ("result", run_id, snap) if snap else (),
-                prefix + "/jobs/" + run_id + "/result",
-            )
-            result = res_resp
-            if family in {"python_minute", "python_daily"}:
-                ana_path = prefix + "/jobs/" + run_id + "/result/analysis"
-                try:
-                    analysis = await backend.cached_get(
-                        ("analysis", run_id, snap, benchmark) if snap else (),
-                        ana_path,
-                        params={"analysis_version": "returns-v2", "benchmark": benchmark},
-                    )
-                except ResearchError:
-                    analysis = None
+            if family == "research":
+                brief_base = (
+                    "/api/v1/history" if job.get("read_only") and job.get("execution_state") != "current_runtime" else prefix
+                )
+                research_brief = await backend.cached_get(
+                    ("research_brief", run_id, snap, preview_rows) if snap else (),
+                    brief_base + "/jobs/" + run_id + "/result/brief",
+                    params={"preview_rows": preview_rows},
+                )
+            else:
+                res_resp = await backend.cached_get(
+                    ("result", run_id, snap) if snap else (),
+                    prefix + "/jobs/" + run_id + "/result",
+                )
+                result = res_resp
+                if family in {"python_minute", "python_daily"}:
+                    ana_path = prefix + "/jobs/" + run_id + "/result/analysis"
+                    try:
+                        analysis = await backend.cached_get(
+                            ("analysis", run_id, snap, benchmark) if snap else (),
+                            ana_path,
+                            params={"analysis_version": "returns-v2", "benchmark": benchmark},
+                        )
+                    except ResearchError:
+                        analysis = None
         return run_view(
             job,
             family=family,
             result=result,
+            research_brief=research_brief,
             analysis=analysis,
             preview_rows=preview_rows,
         )
@@ -704,6 +718,19 @@ def create_server(backend):
                 str(exc),
                 hint="Pass flat scalar or scalar-list key-value pairs in parameters, e.g. {'security': '600900.XSHG', 'start_date': '2021-01-01', 'end_date': '2025-12-31'}.",
             ) from exc
+        cat = await backend.request("GET", "/api/v1/research/catalogue")
+        avail = cat.get("data_availability") or {}
+        version_target = (
+            {"mode": "reused", "from_job_id": reuse_release_from}
+            if reuse_release_from is not None
+            else {
+                "mode": "current",
+                "release_id": avail.get("release_id"),
+                "manifest_sha256": avail.get("manifest_sha256"),
+                "factors_dataset_id": cat.get("history_factors_dataset_id"),
+            }
+        )
+        env_id = digest({"env": cat.get("environment_id"), "version_target": version_target})
         resolved_source, resolved_project, resolved_id = await _resolve_strategy_ref(
             source, project, strategy_ref, workspace
         )
@@ -713,11 +740,12 @@ def create_server(backend):
             project=resolved_project.model_dump(mode="json") if resolved_project else None,
             strategy_id=resolved_id,
             parameters=parameters,
-            reuse_release_from=reuse_release_from,
+            version_target=version_target,
             workspace=workspace,
         )
         key = idempotency_key or auto_idempotency_key("res", seed_payload)
         submission = ResearchCreate(
+            environment_id=env_id,
             name=name,
             idempotency_key=key,
             source=resolved_source,
@@ -915,6 +943,35 @@ def create_server(backend):
             )
             return page(rows, [family, run_id, section, table_index, "failed"], limit, cursor)
 
+        if family == "research":
+            if section not in {
+                "research_tables",
+                "research_blocks",
+                "research_logs",
+                "research_provenance",
+            }:
+                raise ResearchError(
+                    "RESULT_SECTION_UNAVAILABLE",
+                    f"Section '{section}' is unavailable for research runs (available: research_tables, research_blocks, research_logs, research_provenance, system_logs)",
+                )
+            expected_snap, offset = decode_page_cursor(cursor)
+            sec_base = (
+                "/api/v1/history"
+                if job.get("read_only") and job.get("execution_state") != "current_runtime"
+                else prefix
+            )
+            sec_resp = await backend.request(
+                "GET",
+                sec_base + "/jobs/" + run_id + "/result/section",
+                params={
+                    "section": section,
+                    "table_index": table_index,
+                    "offset": offset,
+                    "limit": limit,
+                },
+            )
+            return format_section_page(sec_resp, expected_snap)
+
         snap = (job.get("result") or {}).get("snapshot_sha256")
         result = await backend.cached_get(
             ("result", run_id, snap) if snap else (),
@@ -1002,7 +1059,14 @@ def create_server(backend):
         runs = []
         for rid in run_ids:
             fam, job = await _fetch_job(rid)
-            runs.append(await _enrich_run(fam, job, benchmark=benchmark))
+            runs.append(
+                await _enrich_run(
+                    fam,
+                    job,
+                    benchmark=benchmark,
+                    preview_rows=0 if fam == "research" else 20,
+                )
+            )
 
         param_sets = [r.get("submission", {}).get("parameters") or {} for r in runs]
         all_param_keys = sorted({k for p in param_sets for k in p})

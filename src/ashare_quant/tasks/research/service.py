@@ -32,6 +32,11 @@ from ashare_quant.tasks.research.contracts import (
     ResearchScope,
 )
 from ashare_quant.tasks.research.executor import Executor
+from ashare_quant.tasks.research.projection import (
+    build_brief_artifact,
+    read_research_brief,
+    read_research_section_page,
+)
 from ashare_quant.tasks.research.repository import Repository
 from ashare_quant.tasks.storage_budget import admit_storage, check_task_storage
 
@@ -72,13 +77,14 @@ class ResearchJobs(TaskService):
             "Configure the formal product profile",
         )
         config = self.product.local_configured() if local else self.product.configured()
+        factors = self.active_history_factors(config=config)
         return digest(
             {
                 "source": self.source,
                 "configuration": config.document,
                 "data_root": str(config.data_root),
                 "control": str(self.repo.store.path),
-                "history_factors": self.history_factors,
+                "history_factors": factors["dataset_id"] if factors else None,
                 "resource_policy_sha256": digest(self.repo.policy),
                 "family": "research",
             }
@@ -120,13 +126,19 @@ class ResearchJobs(TaskService):
             "release_id": verified.release_id,
             "manifest_sha256": verified.sha256,
         }
-        source_factors = raw_manifest.get("session", {}).get("history_factors")
+        source_session = raw_manifest.get("session") or {}
+        source_factors = source_session.get("history_factors")
+        if source_factors is None:
+            return resolved_pin, None, None
         source_factor_dir = self.directory(source_job_id) / "history-factors"
-        return (
-            resolved_pin,
-            str(source_factor_dir) if source_factors and source_factor_dir.is_dir() else None,
-            source_factors if isinstance(source_factors, dict) else None,
-        )
+        if not isinstance(source_factors, dict) or not source_factor_dir.is_dir():
+            raise DomainError(
+                "RESEARCH_SOURCE_FACTORS_UNAVAILABLE",
+                f"原任务 {source_job_id} 绑定的复权因子快照不可读取，拒绝静默改用当前复权因子",
+                422,
+                details={"source_job_id": source_job_id},
+            )
+        return resolved_pin, str(source_factor_dir), source_factors
 
     def create(self, request, *, workspace=None):
         from ashare_quant.strategies.files import validate_workspace
@@ -232,13 +244,25 @@ class ResearchJobs(TaskService):
             root = self.directory(job_id)
             root.mkdir(mode=0o700)
 
-            from ashare_quant.providers.daily.history import freeze_factors
+            from ashare_quant.providers.daily.history import freeze_factors, frozen_factors
             from ashare_quant.providers.runtime import pin as owner_pin
             from ashare_quant.runtime import runtime_fingerprint
 
-            if copied_factor_dir is not None and copied_factor_meta is not None:
-                shutil.copytree(copied_factor_dir, root / "history-factors")
-                frozen_factor_meta = copied_factor_meta
+            if reused_from is not None:
+                if copied_factor_dir is not None and copied_factor_meta is not None:
+                    shutil.copytree(copied_factor_dir, root / "history-factors")
+                    try:
+                        frozen_factors(root, copied_factor_meta)
+                    except (OSError, ValueError, KeyError, DataError, DomainError) as exc:
+                        raise DomainError(
+                            "RESEARCH_SOURCE_FACTORS_UNAVAILABLE",
+                            f"原任务 {reused_from} 的复权因子快照校验未通过，拒绝改用当前复权因子",
+                            422,
+                        ) from exc
+                    frozen_factor_meta = copied_factor_meta
+                else:
+                    # Source job ran with history_factors=None; preserve None strictly!
+                    frozen_factor_meta = None
             else:
                 frozen_factor_meta = freeze_factors(self.active_history_factors(), root)
 
@@ -352,6 +376,59 @@ class ResearchJobs(TaskService):
         require(value.job_id == job_id, "RESEARCH_RESULT_CHANGED")
         return value
 
+    def brief(self, job_id: str, *, preview_rows: int = 20) -> dict:
+        row = self.repo.row(job_id)
+        self.check(row)
+        require(
+            row["status"] == "succeeded" and row["result"],
+            "M2_JOB_RESULT_NOT_READY",
+            "Run has no completed result",
+        )
+        reference = ResultReference.model_validate_json(row["result"])
+        require(
+            reference.result_id == job_id,
+            "RESEARCH_RESULT_CHANGED",
+            "Published result belongs to another task",
+        )
+        return read_research_brief(
+            self.directory(job_id),
+            job_id,
+            reference.snapshot_sha256,
+            preview_rows=preview_rows,
+        )
+
+    def section_page(
+        self,
+        job_id: str,
+        *,
+        section: str,
+        table_index: int = 0,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict:
+        row = self.repo.row(job_id)
+        self.check(row)
+        require(
+            row["status"] == "succeeded" and row["result"],
+            "M2_JOB_RESULT_NOT_READY",
+            "Run has no completed result",
+        )
+        reference = ResultReference.model_validate_json(row["result"])
+        require(
+            reference.result_id == job_id,
+            "RESEARCH_RESULT_CHANGED",
+            "Published result belongs to another task",
+        )
+        return read_research_section_page(
+            self.directory(job_id),
+            job_id,
+            reference.snapshot_sha256,
+            section=section,
+            table_index=table_index,
+            offset=offset,
+            limit=limit,
+        )
+
     def publish(self, root, manifest, invocation, attempt_count, logs):
         raw = json.loads(regular(root / "result.json"))
         proof = json.loads(regular(root / (invocation + ".proof.json")))
@@ -381,6 +458,8 @@ class ResearchJobs(TaskService):
                 root, self.repo.policy, host_policy=getattr(self, "host_policy", None)
             ),
         )
+        brief_doc = build_brief_artifact(value.model_dump(mode="json"), snapshot_sha)
+        atomic_json(root / "brief.json", brief_doc)
         return ResultReference(
             result_id=manifest.job_id,
             href=f"/api/v1/research/jobs/{manifest.job_id}/result",
