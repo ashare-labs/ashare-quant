@@ -1,5 +1,5 @@
 {
-  "commit": "001049fcf3c91abba6433ab3894ada28384a6274",
+  "commit": "0525e49c821c796e9aae98303ae052cda5f1d539",
   "contract_review": {
     "execution_permission": false,
     "receipt_sha256": null,
@@ -8,7 +8,7 @@
   },
   "distribution_status": "unpublished_candidate",
   "files": {
-    "__init__.py": "ec932c1c5a5a9302d0a64fa74d70ee90193281c4d7eb1acebb6e893c35a0940b",
+    "__init__.py": "1775707a2afd83b355cd2003b06b0b99da32b46903824c695a509a5c4de03b5f",
     "cli/__init__.py": "44b2d3a8e0b335964a156b10b05c6aed407b988b409dd62e003ba3dfd2599f2d",
     "cli/__main__.py": "f3ba2f876a39b5362b38dfb40da8dd8f5d927930e0b0ab07a1feb130782d5821",
     "cli/cmes.py": "81e38193494bbd3795db1c5db70560c71b09fd8e40f2e8a5c5d630a07479981c",
@@ -130,7 +130,7 @@
     "providers/cmes.py": "264e781af6b0ebd173a50fe3c2d9bfbd61d27b24904d23d402614fa50ba72c4c",
     "providers/daily_sources.py": "c6cd876680c0751ff83e003775c7f7aaad849aeac74bcfd8c7779c8c8589976d",
     "providers/eastmoney_minute.py": "3c23a569250ad571887c038cf2e2053bac51dbe3b97bf5557fcc85c04ad6d7c7",
-    "providers/factor_bridge.py": "dd272d793d23cac91bb122b4ce29b7bad6f9ef86aad1d0439a33edd3f22d7f5e",
+    "providers/factor_bridge.py": "98a7987e90c3d9da7d2ef32f56141ffe2c2b928ddb29de45c2a4252cf7d42950",
     "providers/free_updates/__init__.py": "9e95a4086ddc8a2f06985509aee6257b736c3fa2f36bdcdc143c534afec561d2",
     "providers/free_updates/akshare-reviewed-modules.json": "3dc870f1423b0f59a43a683a6bd8b4ea4f2c606c8070ea27e1f6b3e9e5db4400",
     "providers/free_updates/akshare_loader.py": "330b312b46535c11f400fb191e3d20a492040bd31dc6fe9a9240b117ce60920d",
@@ -281,10 +281,10 @@
   },
   "portable_owner_version": "0.10.0.dev1",
   "query_contract_sha256": "1815e49a4c3509317a9d4c353025884667eb3383f20c3ca4dcb9d61c0e91e16d",
-  "runtime_code_sha256": "68a0f5d51b17c84f8779f1936a519cc55f243eaca0ca13c1dc3284cfa1dc6410",
+  "runtime_code_sha256": "a6336c6c241c1115df780b77be8ccd6f64627c4d16571d1c66e12988b6c13583",
   "schema": "aq.data-runtime.v1",
   "source_verification": "committed_candidate_content",
-  "tree": "315b40d3e0e61811334b52f5b37cee2588c803a9",
-  "version": "0.10.0.dev105",
-  "wheel_sha256": "e0c95547e7d4a9a94d05ee057e966bab2fcfa53db0fa3b33b19615d61516f641"
+  "tree": "a865862dbf979b41da35a52f403038178bf65338",
+  "version": "0.10.0.dev106",
+  "wheel_sha256": "0900f62de9b8feb349746ff3c98959723896c22d72a6bd020dbece2d1c8af665"
 }
