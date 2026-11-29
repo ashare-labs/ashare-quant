@@ -1,5 +1,5 @@
 {
-  "commit": "0525e49c821c796e9aae98303ae052cda5f1d539",
+  "commit": "40ed4df43e81b14ba3fbb904806b40c23b2f2080",
   "contract_review": {
     "execution_permission": false,
     "receipt_sha256": null,
@@ -8,7 +8,7 @@
   },
   "distribution_status": "unpublished_candidate",
   "files": {
-    "__init__.py": "1775707a2afd83b355cd2003b06b0b99da32b46903824c695a509a5c4de03b5f",
+    "__init__.py": "29790ebd7f693efa1467b1df6a49ac28e165590ad3287e2734ceb4e6cc9d6632",
     "cli/__init__.py": "44b2d3a8e0b335964a156b10b05c6aed407b988b409dd62e003ba3dfd2599f2d",
     "cli/__main__.py": "f3ba2f876a39b5362b38dfb40da8dd8f5d927930e0b0ab07a1feb130782d5821",
     "cli/cmes.py": "81e38193494bbd3795db1c5db70560c71b09fd8e40f2e8a5c5d630a07479981c",
@@ -103,7 +103,7 @@
     "product/configuration.py": "f08bc37210a8fbfe11eb8e03d62607e43839117d4ca687ed798acc2dd8650524",
     "product/daily.py": "fa6e72f7ed45f18904d2854e4ed1f4d5c36d01bab284fae222a1f24338b9dbc7",
     "product/financial_release.py": "1230d3430216702679351d83680afc42cae19892f35a84d1f5a499dafb946fb0",
-    "product/market_release.py": "6ab3c204eaa6ffd498430568af3f01f19b44eefe36a07660e9ccfeffef312b00",
+    "product/market_release.py": "cca6be4e427ee5c0eea15a2b4be73c11ce829ec9c8160c1926a1c7bdc7a83195",
     "product/membership.py": "69075eaa99c6be463a9811da3249d1e20b5ff326a8416d48000d4579d7bd6e16",
     "product/minute.py": "caf5a5cf35b0b729e2abf771e8718d7a759eb8a2797bf31f1a290ef8e2c52e57",
     "product/minute_quality.py": "84d542173ed98b2dded7db09e48f7e43550eda650a3fa0dd35e6350c025f0416",
@@ -281,10 +281,10 @@
   },
   "portable_owner_version": "0.10.0.dev1",
   "query_contract_sha256": "1815e49a4c3509317a9d4c353025884667eb3383f20c3ca4dcb9d61c0e91e16d",
-  "runtime_code_sha256": "a6336c6c241c1115df780b77be8ccd6f64627c4d16571d1c66e12988b6c13583",
+  "runtime_code_sha256": "ad0e51f2ddda9537352815a7a4b6fb7f62680021ce7a750656b3bf797bb1c4ef",
   "schema": "aq.data-runtime.v1",
   "source_verification": "committed_candidate_content",
-  "tree": "a865862dbf979b41da35a52f403038178bf65338",
-  "version": "0.10.0.dev106",
-  "wheel_sha256": "0900f62de9b8feb349746ff3c98959723896c22d72a6bd020dbece2d1c8af665"
+  "tree": "f5e8fe47b2ea0498b6d13ef9ce63b001764ce684",
+  "version": "0.10.0.dev108",
+  "wheel_sha256": "60d07dc2719d004c96550e93fc7dea612f2a002c423ab3347327e333bd04fa07"
 }
