@@ -1,5 +1,5 @@
 {
-  "commit": "48562f8a3f81632f2e833bfa5d3734eff1ee87a1",
+  "commit": "001049fcf3c91abba6433ab3894ada28384a6274",
   "contract_review": {
     "execution_permission": false,
     "receipt_sha256": null,
@@ -8,7 +8,7 @@
   },
   "distribution_status": "unpublished_candidate",
   "files": {
-    "__init__.py": "2702beaa59f42e30c1a68ec2dd8e756742fff9ee1605f62ea14b1f4c7c5aceea",
+    "__init__.py": "ec932c1c5a5a9302d0a64fa74d70ee90193281c4d7eb1acebb6e893c35a0940b",
     "cli/__init__.py": "44b2d3a8e0b335964a156b10b05c6aed407b988b409dd62e003ba3dfd2599f2d",
     "cli/__main__.py": "f3ba2f876a39b5362b38dfb40da8dd8f5d927930e0b0ab07a1feb130782d5821",
     "cli/cmes.py": "81e38193494bbd3795db1c5db70560c71b09fd8e40f2e8a5c5d630a07479981c",
@@ -264,10 +264,10 @@
     "storage/financial_release.py": "a6b7526f0c8b5345ce4e5e2a16843990220d76a2510a6abdedd4749517d79409",
     "storage/free_updates.py": "5f7b553b5612d7b1143df5331ce0aa3cfdf64f97fcc1079701d9a39f856b31ce",
     "storage/immutable.py": "266b0eddf581f1bec962fae048dae19208b1f05890c4fd92d00e69b610a22f07",
-    "storage/increment_release.py": "5f11dcd3df56eecbfecda169eabc63f24b4b6cd340715d310cead7b9a9cd5cf5",
+    "storage/increment_release.py": "15836e2403344dbcc92785f499d3b53221ca90a74e1e0cd8f77252ad4845ad98",
     "storage/local_daily.py": "bb293860b655ce4ab4f552fddd70576ace1f47d6189ceb7d6249372a7f8bef14",
     "storage/market_coverage.py": "52fb05ab4766cefdf8e832d265fd6cbcb13d717e994e68fa6b6c22c7c65b393f",
-    "storage/market_release.py": "dcd4f6db74f65be4cdf90857a441e413364d5195f820bdd5a5c7c6b29f4f755d",
+    "storage/market_release.py": "00db4fa34293ef512dd5a937867164045b8f87a267690e4f1a8b3028a3e27e72",
     "storage/membership_release.py": "6aed1a7c8f3dde2d963e9b928e7f9d62f6abbc297c4ffea866283aa7f83f2524",
     "storage/native_macro_release.py": "e22ddcb085942b1966ca9b620ca04df2ec4a05d3fb4fd820ba56f8b52fb085db",
     "storage/offline_market.py": "8356ad68d775767fd16cbe8e91a7a3d75e0ce811ecb6ad0da69f0c080f649fed",
@@ -281,10 +281,10 @@
   },
   "portable_owner_version": "0.10.0.dev1",
   "query_contract_sha256": "1815e49a4c3509317a9d4c353025884667eb3383f20c3ca4dcb9d61c0e91e16d",
-  "runtime_code_sha256": "6462d4e12b9f307ba5bdf3ad6f83fa90cab69cf21ffe40d91292d8f790f66598",
+  "runtime_code_sha256": "68a0f5d51b17c84f8779f1936a519cc55f243eaca0ca13c1dc3284cfa1dc6410",
   "schema": "aq.data-runtime.v1",
   "source_verification": "committed_candidate_content",
-  "tree": "066566d39b0e569fd7f67a6004700d97472946f8",
-  "version": "0.10.0.dev104",
-  "wheel_sha256": "ea2c19936f6260c4cd63479ef640183910950307446d4bfda7574b32cb3fdc2e"
+  "tree": "315b40d3e0e61811334b52f5b37cee2588c803a9",
+  "version": "0.10.0.dev105",
+  "wheel_sha256": "e0c95547e7d4a9a94d05ee057e966bab2fcfa53db0fa3b33b19615d61516f641"
 }
