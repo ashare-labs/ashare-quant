@@ -14,6 +14,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -130,8 +131,6 @@ def _iso_timestamp(value: object, *, end_of_day: bool) -> datetime:
         value = value.to_pydatetime()
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            from zoneinfo import ZoneInfo
-
             return value.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
         return value
     if isinstance(value, date):
@@ -144,8 +143,6 @@ def _iso_timestamp(value: object, *, end_of_day: bool) -> datetime:
             return datetime.fromisoformat(day_str + suffix)
         parsed = datetime.fromisoformat(text)
         if parsed.tzinfo is None:
-            from zoneinfo import ZoneInfo
-
             parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
         return parsed
     raise DomainError("RESEARCH_INVALID_DATETIME", f"无法解析时间参数 {value!r}", 422)
@@ -877,7 +874,7 @@ class ResearchSession:
         if count is not None:
             if type(count) is not int or count <= 0:
                 raise DomainError("RESEARCH_INVALID_COUNT", "count 必须为正整数", 422)
-            end_day = end_dt.date().isoformat()
+            end_day = end_dt.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
             eligible_days = [d for d in self.calendar if d <= end_day]
             need_days = max(2, math.ceil(count / 240) + 5)
             start_day = eligible_days[max(0, len(eligible_days) - need_days)] if eligible_days else end_day
@@ -889,18 +886,18 @@ class ResearchSession:
                 else _iso_timestamp(self.calendar[0], end_of_day=False)
             )
         try:
-            raw = minute_prices(self.owner.release, ids, start=start_dt, end=end_dt)
+            by_sid = {
+                sid: minute_prices({"market_release": self.pin}, sid, start_dt, end_dt, release=self.owner.release)["rows"]
+                for sid in ids
+            }
         except DataError as exc:
             raise DomainError(
                 exc.code, exc.message, 422, details=exc.details, origin="ashare-data"
             ) from exc
-        by_sid: dict[str, list[dict]] = {sid: [] for sid in ids}
-        for row in raw["rows"]:
-            by_sid[row["security"]].append(row)
         frames: dict[str, pd.DataFrame] = {}
         total_rows = 0
         for sid in ids:
-            rows = sorted(by_sid[sid], key=lambda r: r["bar_end"])
+            rows = sorted(by_sid[sid], key=lambda r: r["source_label"])
             if count is not None:
                 rows = rows[-count:]
             records = []
@@ -915,7 +912,8 @@ class ResearchSession:
             frames[sid] = pd.DataFrame(
                 records,
                 columns=wanted_fields,
-                index=pd.DatetimeIndex([r["bar_end"] for r in rows], name="time"),
+                index=pd.DatetimeIndex(pd.to_datetime([r["source_label"] for r in rows], utc=True),
+                                       name="time").tz_convert("Asia/Shanghai"),
             )
         self.queries.append(
             {

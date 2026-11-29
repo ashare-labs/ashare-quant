@@ -173,3 +173,28 @@ def trade(c):
         summary = response.json()["metrics"]
         assert summary["benchmark_return"]["value"] == pytest.approx(expected)
         assert summary["excess_return"]["value"] == pytest.approx(summary["net_return"]["value"] - expected)
+
+
+@pytest.mark.parametrize("fixed_release", [{"benchmarks": ("000300.XSHG", "000905.XSHG")}], indirect=True)
+def test_index_history_keeps_unknown_activity_and_does_not_require_equity_factors(daily_jobs, fixed_release):
+    app, jobs, body = daily_jobs
+    _, days = fixed_release
+    body.update(securities=[], start_date=days[20], end_date=days[21], source="""
+from aquant import *
+def initialize(c):
+    set_benchmark('000300.XSHG')
+    run_daily(check, 'open')
+def check(c):
+    sid = '000300.XSHG'
+    frame = get_price(sid, count=2)
+    assert len(frame) == 2 and frame.close.gt(0).all()
+    assert frame.volume.isna().all() and frame.money.isna().all()
+    assert attribute_history(sid, 2).close.equals(frame.close)
+    assert history(2, security_list=[sid])[sid].equals(frame.close)
+    assert history(2, field='volume', security_list=[sid])[sid].isna().all()
+    assert get_current_data()[sid].paused is False
+    assert get_current_data()[sid].last_price > 0
+""")
+    with TestClient(app) as client:
+        job = execute(client, jobs, body)
+        assert job["status"] == "succeeded", job.get("error")

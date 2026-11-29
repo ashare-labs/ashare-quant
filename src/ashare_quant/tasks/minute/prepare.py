@@ -98,6 +98,41 @@ def first_observed_date(release, sid):
     return None
 
 
+# These are retrospective model inputs read from the pinned release, not a PIT entitlement.
+REPLAY_CUTOFF = "9999-12-30T00:00:00+00:00"
+
+
+def scheduled_reader(release):
+    return release.scheduled_facts() if release is not None and release.manifest.get("scheduled_facts") else None
+
+
+def scheduled_listings(release, listings):
+    reader = scheduled_reader(release)
+    if reader:
+        for sid, record in reader.security_lifetimes(list(listings), as_of=REPLAY_CUTOFF).items():
+            ipo = record["body"].get("listed_on")
+            if not ipo:
+                continue
+            prior = listings[sid]["ipo"]
+            require(not prior or prior == ipo, "PYTHON_LISTING_CONFLICT",
+                    f"Conflicting published listing dates for {sid}: {prior} and {ipo}")
+            if not prior:
+                listings[sid] = {**listings[sid], "ipo": ipo, "status": "source_observed", "source_fact": record}
+    return listings
+
+
+def observed_st(cmes, scheduled, raw=None):
+    facts = []
+    if cmes is not None and cmes.get("status") == "derived" and type(cmes.get("value")) is bool:
+        facts.append(cmes["value"])
+    if scheduled and type(scheduled["body"].get("st")) is bool:
+        facts.append(scheduled["body"]["st"])
+    if raw in {"0", "1"}:
+        facts.append(raw == "1")
+    require(len(set(facts)) <= 1, "PYTHON_STATE_CONFLICT", "Published sources disagree on daily ST status")
+    return facts[0] if facts else None
+
+
 def listing_facts(release, ids, *, facts=None, fact_query=None, on_date=None):
     """Keep unknown IPO dates unknown; report price coverage separately."""
     facts = facts if facts is not None else cmes_facts(release)
@@ -118,7 +153,7 @@ def listing_facts(release, ids, *, facts=None, fact_query=None, on_date=None):
                 "first_observed_date": None if known else first_observed_date(release, sid),
                 "source_fact": fact,
             }
-        return listings
+        return scheduled_listings(release, listings)
     listings = {}
     with release.metadata() as db:
         for sid in ids:
@@ -138,7 +173,7 @@ def listing_facts(release, ids, *, facts=None, fact_query=None, on_date=None):
                     "symbol": symbol, "ipo": None, "status": "unknown",
                     "first_observed_date": first_observed_date(release, sid),
                 }
-    return listings
+    return scheduled_listings(release, listings)
 
 
 def carry_daily(previous, day):
@@ -177,46 +212,40 @@ def _positive_trading_bar(row):
         return False
 
 
-def require_dated_states(rows, days, *, facts=None, fact_query=None):
-    """Derive trading status from positive trading bar when missing, default missing ST to False."""
+def require_dated_states(rows, days, *, facts=None, fact_query=None, release=None):
+    """Reconcile explicit frozen states first, retaining the model's labelled fallbacks."""
+    rows = [row for row in rows if row["date"] in days]
+    reader = scheduled_reader(release)
+    states = (reader.security_statuses(sorted({row["security"] for row in rows}), min(days), max(days),
+                                       as_of=REPLAY_CUTOFF) if reader and rows else {})
     resolved = {}
     for row in rows:
-        if row["date"] not in days:
-            continue
-        st = None
+        key = (row["security"], row["date"])
+        daily = states.get(key)
+        cmes = None
         if facts is not None:
             query = fact_query or (lambda method, *args: query_cmes_fact(facts, method, *args))
-            st = query("st_status", row["security"], row["date"])
-        st_known = (
-            st is not None and type(st.get("value")) is bool and st.get("status") == "derived"
-        )
-        if st_known and row.get("is_st") in {"0", "1"}:
-            require(
-                st["value"] == (row["is_st"] == "1"),
-                "PYTHON_STATE_CONFLICT",
-                "Published raw ST status conflicts with source-scoped membership",
-                {"security": row["security"], "date": row["date"], "fact": st},
-            )
-        if row.get("tradestatus") in {"0", "1"}:
+            cmes = query("st_status", *key)
+        st = observed_st(cmes, daily, row.get("is_st"))
+        halted = daily["body"].get("suspended") if daily else None
+        has_raw_status = row.get("tradestatus") in {"0", "1"}
+        if has_raw_status and type(halted) is bool and not row.get("assumption"):
+            require((row["tradestatus"] == "0") == halted, "PYTHON_STATE_CONFLICT",
+                    f"Published sources disagree on suspension: {key}")
+        if row.get("assumption") or has_raw_status:
             tradestatus = row["tradestatus"]
+        elif type(halted) is bool:
+            tradestatus = "0" if halted else "1"
         else:
             tradestatus = "1" if _positive_trading_bar(row) else "0"
-        if row.get("is_st") in {"0", "1"}:
-            is_st = row["is_st"]
-        elif st_known:
-            is_st = "1" if st["value"] else "0"
-        else:
-            is_st = "0"
-        resolved[row["security"], row["date"]] = {
+        resolved[key] = {
             "tradestatus": tradestatus,
-            "is_st": is_st,
+            "is_st": "1" if st else "0",
             "state_provenance": {
                 "suspended": "assumed" if row.get("assumption") else (
-                    "source_observed" if row.get("tradestatus") in {"0", "1"} else "derived"
-                ),
-                "is_st": "source_observed" if row.get("is_st") in {"0", "1"} else (
-                    "derived" if st_known else "assumed"
-                ),
+                    "source_observed" if has_raw_status or type(halted) is bool else "derived"),
+                "is_st": "source_observed" if row.get("is_st") in {"0", "1"} or (
+                    daily and type(daily["body"].get("st")) is bool) else "derived" if st is not None else "assumed",
             },
         }
     return resolved
@@ -278,7 +307,7 @@ def prepare_market(
     if listings is None:
         listings = listing_facts(release, ids, facts=facts, on_date=days[0])
     if resolved_states is None:
-        resolved_states = require_dated_states(bykey.values(), days, facts=facts)
+        resolved_states = require_dated_states(bykey.values(), days, facts=facts, release=release)
     require_listing_window(release, ids, days, listings=listings, rows=bykey.values())
     for (sid, day), row in bykey.items():
         if day not in days:

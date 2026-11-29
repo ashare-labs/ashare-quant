@@ -22,15 +22,18 @@ from ashare_quant.providers.daily.history import frozen_factors, history_prices
 from ashare_quant.storage.artifacts import atomic, digest
 from ashare_quant.storage.streams import Journal, compress, file_hash
 from ashare_quant.tasks.minute.prepare import (
+    REPLAY_CUTOFF,
     _positive_trading_bar,
     carry_daily,
     cmes_facts,
     listing_facts,
+    observed_st,
     prepare_market,
     query_cmes_fact,
     require,
     require_dated_states,
     require_listing_window,
+    scheduled_reader,
 )
 from ashare_quant.tasks.policy import ServicePolicy
 
@@ -236,13 +239,21 @@ class DemandInputs:
 
     def is_st(self, sid, day):
         self.securities([sid])
-        if self.owner.release.manifest.get("cmes"):
-            fact = self.source_fact("st_status", sid, day)
-            if type(fact.get("value")) is bool:
-                return fact["value"]
-            return False
-        row = self._daily(sid, [day])[0]
-        return row is not None and row.get("is_st") == "1"
+        release = self.owner.release
+        fact = self.source_fact("st_status", sid, day) if release.manifest.get("cmes") else None
+        daily = None
+        reader = scheduled_reader(release)
+        if reader:
+            if getattr(self, "_st_observations_day", None) != day:
+                self._st_observations = reader.security_statuses(list(release.identifiers), day, day,
+                                                                 as_of=REPLAY_CUTOFF)
+                self._st_observations_day = day
+            daily = self._st_observations.get((sid, day))
+        st = observed_st(fact, daily)
+        if st is None and (not fact or fact.get("reason") == "st_snapshot_missing"):
+            row = self._daily(sid, [day])[0]
+            st = observed_st(None, None, row.get("is_st") if row else None)
+        return bool(st)
 
     def _retain(self, response, count):
         self.read_count += count
@@ -267,6 +278,9 @@ class DemandInputs:
             {"securities": ids},
         )
         return list(ids)
+
+    def is_index(self, sid):
+        return self.owner.release.instruments.get(sid, {}).get("asset_class") == "index"
 
     def register(self, ids):
         self.securities(list(ids))
@@ -329,12 +343,14 @@ class DemandInputs:
         return {s: self._listing_cache[s] for s in sids}
 
     @staticmethod
-    def classify_history_day(sid, d, row, *, ipo=None):
+    def classify_history_day(sid, d, row, *, ipo=None, index=False):
         """Classify a calendar session into pre_listing, missing, paused, active, or unknown_status."""
         if ipo is not None and d < ipo:
             return "pre_listing"
         if row is None:
             return "missing"
+        if index:
+            return "active"
         status = row.get("tradestatus")
         if status == "0":
             return "paused"
@@ -495,7 +511,8 @@ class DemandInputs:
             {"start": start},
         )
         days = [d for d in eligible if start is None or d >= start]
-        ipo = self.listing_info([sid])[sid]["ipo"]
+        index = self.is_index(sid)
+        ipo = None if index else self.listing_info([sid])[sid]["ipo"]
         hit_pre_listing = False
         selected = []
         if count is not None:
@@ -505,7 +522,7 @@ class DemandInputs:
                 batch, days = days[-take:], days[:-take]
                 batch_rows = self._daily(sid, batch, history=True)
                 for d, row in reversed(list(zip(batch, batch_rows))):
-                    kind = self.classify_history_day(sid, d, row, ipo=ipo)
+                    kind = self.classify_history_day(sid, d, row, ipo=ipo, index=index)
                     if kind == "pre_listing":
                         hit_pre_listing = True
                         days = []
@@ -532,7 +549,7 @@ class DemandInputs:
         else:
             selected = []
             for d, row in zip(days, self._daily(sid, days, history=True)):
-                kind = self.classify_history_day(sid, d, row, ipo=ipo)
+                kind = self.classify_history_day(sid, d, row, ipo=ipo, index=index)
                 if kind == "pre_listing":
                     hit_pre_listing = True
                     continue
@@ -577,6 +594,8 @@ class DemandInputs:
         for row in selected:
             for field in fields:
                 actual = "amount" if field == "money" else field
+                if index and actual in {"volume", "amount"} and row.get(actual) is None:
+                    continue
                 try:
                     number(row.get(actual), zero=actual in {"volume", "amount"})
                 except (ValueError, ArithmeticError) as exc:
@@ -609,6 +628,9 @@ class DemandInputs:
 
     def is_paused(self, sid, day, *, row=None):
         current = row if row is not None else self._daily(sid, [day])[0]
+        if self.is_index(sid):
+            require(current is not None, "PYTHON_DAILY_GAP", f"Requested daily observation is missing: {sid} on {day}")
+            return False
         if current is None:
             return True
         value = current.get("tradestatus")
@@ -814,7 +836,7 @@ class DemandInputs:
                 listings = listing_facts(self.owner.release, [sid], facts=facts,
                                          fact_query=self.source_fact, on_date=day)
             resolved_states = require_dated_states(
-                rows, [day], facts=facts, fact_query=self.source_fact
+                rows, [day], facts=facts, fact_query=self.source_fact, release=self.owner.release
             )
             if facts is None:
                 listings = listing_facts(self.owner.release, [sid])
@@ -923,6 +945,13 @@ class DemandInputs:
 
     def quote_price(self, sid, at):
         """A read-only last price does not prepare a native execution component."""
+        if self.is_index(sid):
+            day, clock = str(at.date()), at.strftime("%H:%M")
+            if clock < "09:30":
+                day, field = self.previous[day], "close"
+            else:
+                field = "close" if clock >= "15:00" else "open"
+            return self.observed_value(sid, day, field)
         if self.frequency == "1d":
             return self.current(sid, at)
         day = str(at.date())

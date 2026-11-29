@@ -364,3 +364,28 @@ def test_component_reuses_resolved_facts_without_duplicate_prepare_queries(
         assert part.sha256 == "d" * 64
     assert provider.calls == [("listing_date", SID), ("st_status", SID, DAYS[0])]
 
+
+
+def test_post_baseline_st_and_new_ipo_use_pinned_scheduled_facts(partial_data, monkeypatch):
+    data, cmes = partial_data
+    day, other = DAYS
+    cmes.values[day] = None
+    cmes.listed, cmes.listing_status = None, "unknown"
+    release = data.owner.release
+    release.manifest["scheduled_facts"] = {"layers": ["test"]}
+    lifetime = {"body": {"listed_on": other, "delisted_on": None}, "source": "baostock"}
+    status = {"body": {"st": True, "suspended": False}, "source": "baostock"}
+    scheduled = SimpleNamespace(
+        security_statuses=lambda *args, **kwargs: {(SID, day): status},
+        security_lifetimes=lambda *args, **kwargs: {SID: lifetime})
+    monkeypatch.setattr(release, "scheduled_facts", lambda: scheduled, raising=False)
+    assert data.is_st(SID, day) is True
+    state = prepare_module.require_dated_states([dict(security=SID, date=day, is_st="1", tradestatus="1")],
+                                               [day], facts=cmes, fact_query=data.source_fact, release=release)
+    assert state[SID, day]["is_st"] == "1"
+    ipo = data.listing_info([SID])[SID]["ipo"]
+    assert ipo == other and data.classify_history_day(SID, day, None, ipo=ipo) == "pre_listing"
+    # Actual disagreements between two observed sources remain visible.
+    with pytest.raises(DomainError, match="disagree"):
+        prepare_module.require_dated_states([dict(security=SID, date=day, is_st="0", tradestatus="1")],
+                                            [day], facts=cmes, fact_query=data.source_fact, release=release)

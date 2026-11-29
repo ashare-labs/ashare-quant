@@ -52,6 +52,14 @@ def create_app(db_path: str | None = None, market_stores: dict[str, str] | None 
     app.state.trusted_browser_origins = configured_origins(trusted_browser_origins)
     extra_hosts = sorted({urlsplit(origin).hostname for origin in app.state.trusted_browser_origins})
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver", *extra_hosts])
+    @app.exception_handler(DomainError)
+    async def domain_error(_, exc: DomainError):
+        return JSONResponse(status_code=exc.status, content={
+            "error": exc.body(), "api_version": "v1",
+        })
+
+    from ashare_quant.diagnostics.collection import mount as mount_collection
+    mount_collection(app, product_configuration)
     try:
         from ashare_quant.deployment.configuration import deployment_path
 
@@ -110,12 +118,6 @@ def create_app(db_path: str | None = None, market_stores: dict[str, str] | None 
         if alias not in roots:
             raise DomainError("RESEARCH_STORE_NOT_CONFIGURED", "Configure an explicit data-owner store alias on this local backend", 422)
         return ResearchReader(roots[alias])
-
-    @app.exception_handler(DomainError)
-    async def domain_error(_, exc: DomainError):
-        return JSONResponse(status_code=exc.status, content={
-            "error": exc.body(), "api_version": "v1",
-        })
 
     @app.exception_handler(sqlite3.Error)
     @app.exception_handler(OSError)

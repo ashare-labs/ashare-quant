@@ -125,7 +125,8 @@ class DailyAPI(API):
             ]
             basis_date = visible_days[-1] if visible_days else latest
         require(latest <= basis_date <= str(self.host.at.date()), "AQUANT_FUTURE_DATA_REQUEST")
-        response = self.host.data.history_prices(rows, adjustment, basis_date)
+        index = demand and self.host.data.is_index(sid)
+        response = self.host.data.history_prices(rows, None if index else adjustment, basis_date)
         rows = response["rows"]
         self.host.emit(
             "daily_history_read",
@@ -143,7 +144,9 @@ class DailyAPI(API):
         import pandas as pd
 
         frame = pd.DataFrame(
-            [{f: float(r["amount" if f == "money" else f]) for f in fields} for r in rows],
+            [{f: (float("nan") if index and f in {"volume", "money"} and
+                                  r.get("amount" if f == "money" else f) is None
+                  else float(r["amount" if f == "money" else f])) for f in fields} for r in rows],
             index=pd.DatetimeIndex([r["date"] for r in rows]),
         )
         frame.attrs["unavailable_minutes"] = []  # Shared tabular projection compatibility.
@@ -224,7 +227,8 @@ class DailyAPI(API):
             "AQUANT_HISTORY_FIELDS_UNSUPPORTED",
         )
         require(fq in {None, "pre", "post"}, "AQUANT_ADJUSTMENT_UNSUPPORTED")
-        if fq is not None and self.host.data.factors is None:
+        needs_factors = fq is not None and any(not self.host.data.is_index(sid) for sid in ids)
+        if needs_factors and self.host.data.factors is None:
             raise DomainError(
                 "AQUANT_ADJUSTMENT_UNAVAILABLE",
                 "Configure cmes_factors in deployment.json (or ASHARE_QUANT_PYTHON_HISTORY_FACTORS), or use fq=None",
@@ -236,7 +240,7 @@ class DailyAPI(API):
         require(len(eligible) >= count, "AQUANT_INSUFFICIENT_VISIBLE_HISTORY")
         window = eligible[-count:]
         basis_date = window[-1]
-        if fq is not None and basis_date > self.host.data.factors.through:
+        if needs_factors and basis_date > self.host.data.factors.through:
             raise DomainError(
                 "CMES_FACTOR_SCOPE",
                 "Basis exceeds the fixed cutoff",
@@ -252,15 +256,17 @@ class DailyAPI(API):
             return empty if df else {}
 
         batch = self.host.data.daily_batch(ids, window, history=True)
-        listings = self.host.data.listing_info(ids)
+        listings = self.host.data.listing_info([sid for sid in ids if not self.host.data.is_index(sid)])
         actual = "amount" if field == "money" else field
         columns, receipts = {}, {}
         for sid in ids:
-            ipo = listings[sid]["ipo"]
+            is_index = self.host.data.is_index(sid)
+            adjustment = None if is_index else fq
+            ipo = None if is_index else listings[sid]["ipo"]
             raw_window = batch[sid]
             observed = []
             for d, row in zip(window, raw_window):
-                kind = self.host.data.classify_history_day(sid, d, row, ipo=ipo)
+                kind = self.host.data.classify_history_day(sid, d, row, ipo=ipo, index=is_index)
                 if kind == "missing":
                     raise DomainError(
                         "PYTHON_DAILY_GAP",
@@ -276,6 +282,9 @@ class DailyAPI(API):
                         details={"security": sid, "date": d, "field": "tradestatus"},
                     )
                 if kind in {"pre_listing", "paused"}:
+                    continue
+                if is_index and actual in {"volume", "amount"} and row.get(actual) is None:
+                    observed.append(row)
                     continue
                 try:
                     number(row.get(actual), zero=actual in {"volume", "amount"})
@@ -300,11 +309,12 @@ class DailyAPI(API):
                 }
             )
             if observed:
-                response = self.host.data.history_prices(observed, fq, basis_date)
-                by_date = {r["date"]: float(r[actual]) for r in response["rows"]}
+                response = self.host.data.history_prices(observed, adjustment, basis_date)
+                by_date = {r["date"]: float(r[actual]) if r[actual] is not None else float("nan")
+                           for r in response["rows"]}
                 receipts[sid] = response["receipt"]
             else:
-                if fq is not None and (ipo is None or ipo <= basis_date):
+                if adjustment is not None and (ipo is None or ipo <= basis_date):
                     from ashare_data import DataError
 
                     try:

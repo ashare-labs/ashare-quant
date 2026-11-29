@@ -1,8 +1,8 @@
 {
-  "backend_version": "0.12.0.dev35",
+  "backend_version": "0.12.0.dev37",
   "contracts": {
-    "api.openapi.json": "923d311b8cf137d50e2495f58d489fbb62783d151c194df78391ddca975d366f",
-    "tasks.openapi.json": "d81de9ebe8c9c907ea1f31628e0d041a6e0a6b3c70b62f51646023bca9d7314a",
+    "api.openapi.json": "89e78df97d5566472473856dd03d2e180167b843c5628a5687f518e853474736",
+    "tasks.openapi.json": "d9bd1530dd0ca5f08c7358003d72f8ca5387e006fb6e0a6a216d9d339df72145",
     "paper.openapi.json": "ac137208e7d9b8e141c8aae3b8f94bee9f789dc91d6ee0ee0a737dd2b68abdf9"
   },
   "independent_review_status": "not_reviewed"

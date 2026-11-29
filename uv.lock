@@ -56,15 +56,15 @@ wheels = [
 
 [[package]]
 name = "ashare-data"
-version = "0.10.0.dev101"
-source = { path = "local-dependencies/ashare_data-0.10.0.dev101-py3-none-any.whl" }
+version = "0.10.0.dev103"
+source = { path = "local-dependencies/ashare_data-0.10.0.dev103-py3-none-any.whl" }
 dependencies = [
     { name = "duckdb" },
     { name = "numpy" },
     { name = "pandas" },
 ]
 wheels = [
-    { filename = "ashare_data-0.10.0.dev101-py3-none-any.whl", hash = "sha256:186c4b8002c36815625ddb3e95e6b437c14627b93045e689d22b5c9bf45c3a91" },
+    { filename = "ashare_data-0.10.0.dev103-py3-none-any.whl", hash = "sha256:5bff7b4d646a44bfaecff3cb38499b4658c4856305ce8c0ea03c4f1f57a903c9" },
 ]
 
 [package.optional-dependencies]
@@ -78,21 +78,24 @@ requires-dist = [
     { name = "alphalens-reloaded", marker = "extra == 'factor-evaluation'", specifier = "==0.5.0" },
     { name = "baostock", marker = "extra == 'local-data'", specifier = "==0.9.4" },
     { name = "beautifulsoup4", marker = "extra == 'free-updates'", specifier = "==4.15.0" },
+    { name = "beautifulsoup4", marker = "extra == 'local-data'", specifier = "==4.15.0" },
     { name = "curl-cffi", marker = "extra == 'free-updates'", specifier = "==0.17.0" },
     { name = "duckdb", specifier = "==1.4.3" },
     { name = "lxml", marker = "extra == 'free-updates'", specifier = "==6.1.3" },
+    { name = "lxml", marker = "extra == 'local-data'", specifier = "==6.1.3" },
     { name = "numpy", marker = "python_full_version < '3.12'", specifier = "==2.4.6" },
     { name = "numpy", marker = "python_full_version >= '3.12'", specifier = "==2.5.3" },
     { name = "openpyxl", marker = "extra == 'local-data'", specifier = "==3.1.5" },
     { name = "pandas", specifier = "==2.3.3" },
     { name = "quickjs", marker = "extra == 'local-data'", specifier = "==1.19.4" },
     { name = "requests", marker = "extra == 'free-updates'", specifier = "==2.34.2" },
+    { name = "xlrd", marker = "extra == 'local-data'", specifier = "==2.0.2" },
 ]
 provides-extras = ["factor-evaluation", "free-updates", "local-data"]
 
 [[package]]
 name = "ashare-quant"
-version = "0.12.0.dev35"
+version = "0.12.0.dev37"
 source = { editable = "." }
 dependencies = [
     { name = "ashare-data" },
@@ -186,8 +189,8 @@ requires-dist = [
     { name = "annotated-doc", marker = "extra == 'native'", specifier = "==0.0.5" },
     { name = "annotated-types", marker = "extra == 'native'", specifier = "==0.8.0" },
     { name = "anyio", marker = "extra == 'native'", specifier = "==4.15.1" },
-    { name = "ashare-data", path = "local-dependencies/ashare_data-0.10.0.dev101-py3-none-any.whl" },
-    { name = "ashare-data", extras = ["factor-evaluation"], marker = "extra == 'factor-evaluation'", path = "local-dependencies/ashare_data-0.10.0.dev101-py3-none-any.whl" },
+    { name = "ashare-data", path = "local-dependencies/ashare_data-0.10.0.dev103-py3-none-any.whl" },
+    { name = "ashare-data", extras = ["factor-evaluation"], marker = "extra == 'factor-evaluation'", path = "local-dependencies/ashare_data-0.10.0.dev103-py3-none-any.whl" },
     { name = "certifi", marker = "extra == 'native'", specifier = "==2026.7.22" },
     { name = "charset-normalizer", marker = "extra == 'native'", specifier = "==3.5.2" },
     { name = "click", marker = "extra == 'native'", specifier = "==8.5.0" },

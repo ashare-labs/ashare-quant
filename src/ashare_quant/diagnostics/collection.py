@@ -79,8 +79,31 @@ def read_status(path, *, now=None):
         raise DomainError("COLLECTION_STATUS_UNAVAILABLE", "采集监控报告不可读。", 503) from exc
 
 
-def mount(app):
+
+def configured_path(configuration=None):
+    if path := os.getenv("ASHARE_COLLECTION_STATUS_PATH"):
+        return path
+    if configuration is not None:
+        document, profile = configuration.document, configuration.profile
+        base = configuration.data_root
+    else:
+        from ashare_quant.deployment.configuration import deployment_path
+
+        if not (deployment := deployment_path()):
+            return None
+        try:
+            document = json.loads(deployment.read_bytes())
+            root = Path(document["data_root"]).expanduser()
+            base = deployment.resolve().parent / root
+            profile = os.getenv("ASHARE_PROFILE", "product")
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    value = document.get("profiles", {}).get(profile, {}).get("collection_status_path")
+    return base / Path(value).expanduser() if isinstance(value, str) and value else None
+
+
+def mount(app, configuration=None):
     @app.get("/api/v1/collection-status")
     def collection_status(response: Response) -> CollectionStatus:
         response.headers["Cache-Control"] = "no-store"
-        return read_status(os.getenv("ASHARE_COLLECTION_STATUS_PATH"))
+        return read_status(configured_path(configuration))
