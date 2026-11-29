@@ -4,6 +4,7 @@ import json
 import sys
 
 import pytest
+from ashare_data.providers.free_updates import membership_history
 from ashare_data.providers.free_updates.membership_history import stage_historical
 from ashare_data.storage.market_release import MarketRelease
 from ashare_data.storage.membership_release import publish
@@ -73,3 +74,31 @@ def verify(context):
     with TestClient(app) as client:
         job = execute(client, jobs, body)
         assert job["status"] == "succeeded", job.get("error")
+
+
+def test_research_records_stale_snapshot_and_missing_exact_day(fixed_release, tmp_path, monkeypatch):
+    release, days = fixed_release
+    earlier, target = days[19:21]
+    at = earlier + "T18:00:00+08:00"
+    staged = membership_history._write(tmp_path / "staging" / "snapshots", {
+        "kind": "csi_index", "group": "000012", "status": "received", "historical": False,
+        "members": [{"security": "600000.XSHG", "name": "Fixture"}], "expected_count": 1,
+        "observed_at": at, "available_at": at, "effective_from": None, "effective_through": None,
+        "receipts": [{"source": "synthetic fixture"}],
+    })
+    # Source replay is covered by the ashare-data suite; here verify the published
+    # query and run audit through the research SDK with a real frozen release.
+    monkeypatch.setattr(membership_history, "verify_current", lambda *_: None)
+    publish(release.root, [staged])
+    new = MarketRelease(release.root)
+    research = ResearchSession(tmp_path / "research", new.receipt(), {})
+    try:
+        assert research.get_index_stocks("000012", target) == ["600000.XSHG"]
+        receipt = research.queries[-1]
+        assert receipt["date"] == target and receipt["snapshot_date"] == earlier
+        assert receipt["age_days"] > 0 and receipt["stale"] is True
+        assert receipt["exact_day_status"] == "missing" and receipt["release_id"] == new.release_id
+        with pytest.raises(ValueError, match="MEMBERSHIP_UNAVAILABLE.*missing"):
+            research.get_index_stocks("000012", earlier, as_of=earlier + "T17:59:59+08:00")
+    finally:
+        research.close()

@@ -17,7 +17,7 @@ from ashare_data.storage.market_release import MarketRelease
 
 from ashare_quant.contracts import DomainError
 from ashare_quant.core.validation import number, stamp
-from ashare_quant.portfolio.corporate import MODEL, schedule_rows
+from ashare_quant.portfolio.corporate import MODEL, SETTLEMENT_DATE_POLICY, schedule_rows, settlement_date_assumptions
 from ashare_quant.providers.daily.history import frozen_factors, history_prices
 from ashare_quant.storage.artifacts import atomic, digest
 from ashare_quant.storage.streams import Journal, compress, file_hash
@@ -171,6 +171,7 @@ class DemandInputs:
             "days": self.days,
             "calendar": self.calendar,
             "corporate_account_model": MODEL,
+            "corporate_settlement_date_policy": SETTLEMENT_DATE_POLICY,
             "history_factors": factors,
             "limitations": [
                 "Release-pinned retrospective observations; historical PIT is not certified",
@@ -619,12 +620,13 @@ class DemandInputs:
         )
         return selected
 
-    def history_prices(self, rows, adjustment, basis_date):
+    def history_prices(self, rows, adjustment, basis_date, *, as_of=None):
         if adjustment is None:
             return history_prices(rows, {"release": self.pin}, self.factors, None, basis_date)
         receipt = {"release": self.pin, "rows_sha256": digest(rows)}
         receipt["receipt_sha256"] = digest(receipt)
-        return history_prices(rows, receipt, self.factors, adjustment, basis_date)
+        return history_prices(rows, receipt, self.factors, adjustment, basis_date,
+                              release=self.owner.release, calendar=self.calendar, as_of=as_of)
 
     def is_paused(self, sid, day, *, row=None):
         current = row if row is not None else self._daily(sid, [day])[0]
@@ -773,7 +775,8 @@ class DemandInputs:
                 tax_model="gross_cash_no_tax",
                 accept_source_scoped_coverage=True,
             )
-            doc = {"corporate_schedule": corp, "corporate_account_model": MODEL}
+            doc = {"corporate_schedule": corp, "corporate_account_model": MODEL,
+                   "corporate_settlement_date_policy": SETTLEMENT_DATE_POLICY}
             actions = schedule_rows(doc, [sid], {"start": start, "end": day}, self.calendar)
             self.corporate[key] = corp
             self.corporate_evidence.append({"key": key, "schedule": corp})
@@ -1018,6 +1021,7 @@ class DemandInputs:
             "daily_rows": self.daily_read_rows,
             "assumed_daily_rows": len(self.daily_assumptions),
             "daily_assumptions": list(self.daily_assumptions.values()),
+            "corporate_settlement_date_assumptions": settlement_date_assumptions(self.corporate_actions or []),
             "daily_row_count_basis": "actual rows read, including evicted-window rereads",
             "history_factors": self.document["history_factors"],
             "corporate_schedule_sha256": file_hash(self.root / "corporate.jsonl.gz"),

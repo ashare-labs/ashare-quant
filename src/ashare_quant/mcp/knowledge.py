@@ -101,7 +101,7 @@ API_REFERENCE_MD = """# `aquant` Strategy API Reference
 - **`get_all_securities(types=["stock"], date=None)`**
   Returns a DataFrame indexed by canonical security code (`000001.XSHE`, `600000.XSHG`).
 - **`get_index_stocks(index_symbol, date=None)`** / **`get_industry_stocks(industry_code, date=None)`**
-  Return the formal CSI / Shenwan membership list. Defaults to the previous trading day, respects the strategy clock, and raises on missing or failed snapshots rather than using a newer list.
+  Return the formal CSI / Shenwan membership list. Defaults to the previous trading day and respects the strategy clock. An eligible earlier snapshot can be carried for up to seven calendar days without crossing a known change boundary; the audit shows its age. Raises if no eligible evidence is available.
 - **`get_financial_report(security, statement, period)`** — returns the latest observed filing from the pinned release available at the strategy clock, or `None`. Statement: `fzb` (balance sheet), `lrb` (income), or `llb` (cash flow).
 - **`set_universe(security_list)`** / **`set_benchmark("000300.XSHG" | None)`**
 
@@ -168,7 +168,7 @@ Import via `from aquant.research import *` (also available via `from aquant impo
   - Columns: `security`, `name`, `event_id`, `event_type`, `announcement_date`, `record_date` (登记日), `ex_date` (除息日), `payment_date` (派息日), `share_credit_date`, `new_shares_tradable_date`, `cash_per_share` (每股税前派息), `cash_per_10_shares`, `bonus_share_ratio` (每股送股), `capitalization_share_ratio` (每股转增), `window_placement`.
 - **`get_trade_days(start_date=None, end_date=None, count=None)`** -> `list[str]` of `'YYYY-MM-DD'` trading dates.
 - **`get_all_securities(types=("stock",), date=None, query="")`** -> `DataFrame` indexed by canonical code.
-- **`get_index_stocks(index_symbol, date, *, as_of=None)`** / **`get_industry_stocks(industry_code, date, *, as_of=None)`** -> `list[str]`. Optional offset-aware cutoff, default end of that day. Missing or failed coverage raises explicitly.
+- **`get_index_stocks(index_symbol, date, *, as_of=None)`** / **`get_industry_stocks(industry_code, date, *, as_of=None)`** -> `list[str]`. Optional offset-aware cutoff, default end of that day. Can carry an earlier observation for up to seven calendar days, never over a known change boundary. See query receipts for staleness; no eligible evidence raises explicitly.
 - **`get_financial_report(security, statement, period, *, as_of)`** — observed filing version as of the cutoff, or `None`. Period is the report end date; statement is `fzb`, `lrb`, or `llb`.
 - **`get_security_status(security, session, *, as_of)`** — daily ST/suspension and dated listing facts as available at the cutoff.
 - **`get_adjustment_factor_event(security, session, *, as_of)`** — BaoStock-native factor event, not a substitute for the configured CMES price-adjustment coefficients.

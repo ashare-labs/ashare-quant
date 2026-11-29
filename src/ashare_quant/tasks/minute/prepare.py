@@ -22,7 +22,7 @@ from ashare_quant.backtests.minute.research import (
     digest,
 )
 from ashare_quant.contracts import DomainError
-from ashare_quant.portfolio.corporate import MODEL
+from ashare_quant.portfolio.corporate import MODEL, SETTLEMENT_DATE_POLICY
 from ashare_quant.storage.artifacts import atomic
 from ashare_quant.tasks.minute.snapshot import IndexedQueries
 
@@ -420,6 +420,7 @@ def prepare_market(
         ),
         corporate_schedule=corp,
         corporate_account_model=MODEL,
+        corporate_settlement_date_policy=SETTLEMENT_DATE_POLICY,
         action_coverage=dict(
             status="source_scoped_corporate_date_model",
             complete=False,

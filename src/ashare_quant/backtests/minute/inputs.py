@@ -492,11 +492,14 @@ class MinuteInputs:
         return self.session_data.daily[sid, day]
 
     def preflight(self):
+        from ashare_quant.portfolio.corporate import settlement_date_assumptions
+
         result = {
             "input_sha256": self.sha256,
             "securities": list(self.ids),
             "days": self.days,
             "minute_rows": len(self.bars),
+            "corporate_settlement_date_assumptions": settlement_date_assumptions(self.corporate_actions or []),
             "visibility": self.visibility,
             "state_visibility": self.state_visibility,
             "state_replay_used": self.state_replay_used,

@@ -126,7 +126,7 @@ class DailyAPI(API):
             basis_date = visible_days[-1] if visible_days else latest
         require(latest <= basis_date <= str(self.host.at.date()), "AQUANT_FUTURE_DATA_REQUEST")
         index = demand and self.host.data.is_index(sid)
-        response = self.host.data.history_prices(rows, None if index else adjustment, basis_date)
+        response = self.host.data.history_prices(rows, None if index else adjustment, basis_date, as_of=self.host.at)
         rows = response["rows"]
         self.host.emit(
             "daily_history_read",
@@ -309,7 +309,7 @@ class DailyAPI(API):
                 }
             )
             if observed:
-                response = self.host.data.history_prices(observed, adjustment, basis_date)
+                response = self.host.data.history_prices(observed, adjustment, basis_date, as_of=self.host.at)
                 by_date = {r["date"]: float(r[actual]) if r[actual] is not None else float("nan")
                            for r in response["rows"]}
                 receipts[sid] = response["receipt"]

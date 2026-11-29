@@ -297,3 +297,77 @@ def read_daily(context):
         reads = [r for r in events if r["kind"] == "daily_history_read"]
         assert {r["price_basis"] for r in reads} == {"raw", "pre", "post"}
         assert all(r["receipt_sha256"] for r in reads if r["price_basis"] != "raw")
+
+
+@pytest.mark.parametrize("fixed_release", [{"legacy_corporate_end": 20}], indirect=True)
+@pytest.mark.parametrize("captured", [True, False])
+def test_post_base_scheduled_dividend_backtest_marks_assumed_dates(daily_jobs, fixed_release, captured):
+    from ashare_data.storage.market_release import MarketRelease
+    from ashare_data.storage.scheduled_facts import publish, row
+    from ashare_data.product.released_corporate import ReleasedCorporateView
+    from ashare_data.product.released_references import ReleasedReferences
+
+    app, jobs, body = daily_jobs
+    release, days = fixed_release
+    record, ex, trade, end = days[21:25]
+    sid = IDS[0]
+    observed = end + "T23:00:00+08:00"
+    sha = "a" * 64
+    cash = row("distribution", sid, "distribution|" + ex + "|" + record, ex, observed, "sina_actions", sha,
+               dict(type="distribution", source_status="实施", cash_basis="gross_pre_tax_per_old_eligible_share",
+                    fields=dict(record_date=record, ex_date=ex, announcement_date=days[20],
+                                payment_date=None, cash_per_share="0.2", capitalization_share_ratio="0.1",
+                                bonus_share_ratio="0", new_shares_tradable_date=trade, share_credit_date=None)))
+    records = [cash]
+    if captured:
+        tables = dict(sharebonus_1=dict(state="business_rows_observed", business_rows=1, explicit_empty_marker=False),
+                      sharebonus_2=dict(state="provider_no_rows_reported", business_rows=0, explicit_empty_marker=True))
+        records.append(row("coverage", sid, "sina_actions", end, observed, "sina", sha,
+                           dict(state="complete", window_start=days[19], window_end=end,
+                                action_identity_complete=True,
+                                source_scope=dict(source_status="parsed_provider_tables", table_states=tables,
+                                                  counts={"actions": 1}))))
+    publish(release.root, records)
+    newest = MarketRelease(release.root)
+    jobs.product.call = lambda f: f(type("Product", (), {"release": newest})())
+    body.update(securities=[sid], start_date=days[20], end_date=end,
+                source='''from aquant import *
+def initialize(context): pass
+def handle_data(context, data):
+    order_target(context.securities[0], 100)
+''')
+    if captured:
+        ref = ReleasedReferences(newest.receipt(), newest.receipt(), release=newest)
+        try:
+            for day in days[20:25]:
+                corp = ReleasedCorporateView(ref, [sid], day, day).export_aq(
+                    [sid], start=day, end=day, tax_model="gross_cash_no_tax", accept_source_scoped_coverage=True)
+                assert set(issue["field"] for issue in corp["issues"]) <= {"payment_date", "share_credit_date"}, (day,corp)
+        finally:
+            ref.close()
+    with TestClient(app) as client:
+        job = execute(client, jobs, body)
+        if not captured:
+            assert job["status"] == "failed"
+            assert "CORPORATE_SOURCE_ISSUES_BLOCK_EXECUTION" in str(job["error"])
+            return
+        assert job["status"] == "succeeded", job.get("error")
+        result = client.get(job["result"]["href"]).json()
+        assert result["native"]["real_strategy_executed"]
+        [entitlement] = result["native"]["corporate_entitlements"][sid].values()
+        assert entitlement["cash"] == "20.0" and entitlement["shares"] == 10
+        phases = entitlement["event"]["settlement_keys"]
+        assert entitlement["stages"][phases["cash"]] == ex
+        assert entitlement["stages"][phases["stock_credit"]] == trade
+        [assumption] = result["preparation"]["corporate_settlement_date_assumptions"]
+        assert assumption["dates"] == {
+            "payment_date": {"assumed_date": ex, "source_date": None, "basis": "ex_date"},
+            "share_credit_date": {"assumed_date": trade, "source_date": None, "basis": "new_shares_tradable_date"},
+        }
+    refs = ReleasedReferences(newest.receipt(), newest.receipt(), release=newest)
+    try:
+        [event] = ReleasedCorporateView(refs, [sid], record, end).events([sid], start=record, end=end)["rows"]
+        for field in ("payment_date", "share_credit_date"):
+            assert event["fields"][field]["value"] is None
+    finally:
+        refs.close()

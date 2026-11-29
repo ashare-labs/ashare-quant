@@ -46,6 +46,7 @@ class CollectionJob(BaseModel):
     completed: int | None
     errors: int | None
     incomplete: int | None
+    provider_limitations: int | None = None
 
 
 class CollectionStatus(BaseModel):

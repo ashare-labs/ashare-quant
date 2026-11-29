@@ -48,6 +48,31 @@ def iso(value, field, fallback=None):
     return value
 
 
+SETTLEMENT_DATE_POLICY = "distribution_missing_dates_v1"
+SETTLEMENT_FIELDS = {"payment_date", "share_credit_date", "new_shares_tradable_date"}
+
+
+def _settlement_gap(issue):
+    return (isinstance(issue, dict) and issue.get("reason") == "missing" and issue.get("field") in SETTLEMENT_FIELDS
+            and bool(issue.get("event_id")))
+
+
+def _model_date(row, key, fallback, basis, *, assume):
+    if not row.get(key) and assume:
+        row.setdefault("settlement_date_assumptions", {})[key] = {
+            "assumed_date": fallback, "source_date": None, "basis": basis,
+        }
+    return iso(row.get(key), key, fallback=fallback)
+
+
+def settlement_date_assumptions(rows):
+    return [
+        {"event_id": row["event_id"], "security": row["security"], "ex_date": row["ex_date"],
+         "dates": row["settlement_date_assumptions"]}
+        for row in rows if row.get("settlement_date_assumptions")
+    ]
+
+
 def schedule_rows(doc, ids, window, calendar):
     """Validate source evidence, then select without assuming account ownership.
 
@@ -65,8 +90,11 @@ def schedule_rows(doc, ids, window, calendar):
     require(schedule.get("event_identity_version") == 2, "CORPORATE_IDENTITY_VERSION")
     require(schedule.get("source_scoped_coverage_accepted") is True, "CORPORATE_SCOPE_NOT_ACCEPTED")
     require(schedule.get("tax_model") == "gross_cash_no_tax", "CORPORATE_TAX_MODEL_UNSUPPORTED")
+    assume = doc.get("corporate_settlement_date_policy") == SETTLEMENT_DATE_POLICY
+    issues = schedule.get("issues")
     require(
-        schedule.get("ready_for_declared_date_model") is True and schedule.get("issues") == [],
+        (schedule.get("ready_for_declared_date_model") is True and issues == [])
+        or (assume and issues and all(_settlement_gap(issue) for issue in issues)),
         "CORPORATE_SOURCE_ISSUES_BLOCK_EXECUTION",
     )
     for flag in (
@@ -98,13 +126,17 @@ def schedule_rows(doc, ids, window, calendar):
             row.get("provider_tables_captured") is True
             and (
                 row.get("economic_schedule_fields_complete") is True
+                or (assume and row.get("events", 0) > 0 and row.get("event_field_gaps")
+                    and all(_settlement_gap(gap) for gap in row["event_field_gaps"]))
                 or (
                     row.get("events") == 0
                     and row.get("interval_state") == "empty_source_scoped_interval"
                 )
             )
             and row.get("source_gaps") == []
-            and row.get("event_field_gaps") == []
+            and (row.get("event_field_gaps") == [] or (
+                assume and all(_settlement_gap(gap) for gap in row.get("event_field_gaps", [None]))
+            ))
             and row.get("identity_boundaries") == []
             and row.get("interval_state") in {"events_observed", "empty_source_scoped_interval"},
             f"CORPORATE_COVERAGE_GAP:{sid}",
@@ -116,7 +148,8 @@ def schedule_rows(doc, ids, window, calendar):
             == by_security[sid].get("events"),
             "CORPORATE_COVERAGE_EVENT_COUNT",
         )
-    for row in schedule["rows"]:
+    for source_row in schedule["rows"]:
+        row = dict(source_row)
         sid, key = row["security"], row["entitlement_key"]
         require(row.get("type") == "distribution", "CORPORATE_EVENT_TYPE_UNSUPPORTED")
         require(
@@ -172,15 +205,15 @@ def schedule_rows(doc, ids, window, calendar):
         require(record < ex or record == default_record == ex, "CORPORATE_INVALID_CHRONOLOGY")
         active_dates = [record, ex]
         if cash:
-            pay = iso(row.get("payment_date"), "payment_date", fallback=ex)
+            pay = _model_date(row, "payment_date", ex, "ex_date", assume=assume)
             row["payment_date"] = pay
             require(ex <= pay, "CORPORATE_INVALID_CHRONOLOGY")
             active_dates.append(pay)
         if stock:
-            credit = iso(row.get("share_credit_date"), "share_credit_date", fallback=ex)
-            tradable = iso(
-                row.get("new_shares_tradable_date"), "new_shares_tradable_date", fallback=credit
-            )
+            tradable_observed = row.get("new_shares_tradable_date") if assume else None
+            credit = _model_date(row, "share_credit_date", tradable_observed or ex,
+                                 "new_shares_tradable_date" if tradable_observed else "ex_date", assume=assume)
+            tradable = _model_date(row, "new_shares_tradable_date", credit, "share_credit_date", assume=assume)
             row["share_credit_date"] = credit
             row["new_shares_tradable_date"] = tradable
             require(ex <= credit <= tradable, "CORPORATE_INVALID_CHRONOLOGY")

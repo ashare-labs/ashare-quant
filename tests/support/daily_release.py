@@ -47,7 +47,8 @@ def fixed_release(tmp_path, request):
         """)
         db.execute(
             "INSERT INTO data_batches VALUES(1,'fixture',1,'fixture','fixture',?)",
-            [json.dumps({"manifest": {"target_start": days[0], "target_end": days[-1]}})],
+            [json.dumps({"manifest": {"target_start": days[0],
+                                       "target_end": days[omissions.get("legacy_corporate_end", -1)]}})],
         )
         db.executemany("INSERT INTO calendar VALUES(?,'constructed',NULL)", [(d,) for d in days])
         for n, sid in enumerate(ids, 1):

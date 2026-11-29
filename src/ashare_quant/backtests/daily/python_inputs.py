@@ -13,7 +13,7 @@ from ashare_quant.backtests.minute.research import (
 )
 from ashare_quant.contracts import DomainError
 from ashare_quant.core.validation import number, require, stamp
-from ashare_quant.portfolio.corporate import schedule_rows
+from ashare_quant.portfolio.corporate import schedule_rows, settlement_date_assumptions
 from ashare_quant.providers.daily.history import frozen_factors, history_prices
 from ashare_quant.storage.artifacts import atomic
 
@@ -226,7 +226,7 @@ class DailyPythonInputs:
             return float(self.row(sid, day)["open"])
         return float(self.row(sid, self.previous[day])["close"])
 
-    def history_prices(self, rows, adjustment, basis_date):
+    def history_prices(self, rows, adjustment, basis_date, *, as_of=None):
         raw = [self.rows[r["security"], r["date"]] for r in rows]
         return history_prices(
             raw, self.document["daily_receipt"], self.factors, adjustment, basis_date
@@ -268,6 +268,7 @@ class DailyPythonInputs:
             "warmup_sessions": self.document["warmup_sessions"],
             "daily_rows": len(self.rows),
             "daily_assumptions": self.document.get("daily_assumptions", []),
+            "corporate_settlement_date_assumptions": settlement_date_assumptions(self.corporate_actions or []),
             "history_factors": self.document.get("history_factors"),
             "historical_pit_verified": False,
             "state_visibility": self.state_visibility,

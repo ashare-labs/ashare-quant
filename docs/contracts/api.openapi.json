@@ -382,6 +382,17 @@
             "title": "Label",
             "type": "string"
           },
+          "provider_limitations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Limitations"
+          },
           "state": {
             "enum": [
               "running",
@@ -4730,7 +4741,7 @@
             "type": "string"
           },
           "backend_version": {
-            "default": "0.12.0.dev37",
+            "default": "0.12.0.dev38",
             "title": "Backend Version",
             "type": "string"
           },
@@ -6467,7 +6478,7 @@
   },
   "info": {
     "title": "A宽 backend",
-    "version": "0.12.0.dev37"
+    "version": "0.12.0.dev38"
   },
   "openapi": "3.1.0",
   "paths": {

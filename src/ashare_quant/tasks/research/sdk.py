@@ -776,8 +776,12 @@ class ResearchSession:
                     self.factors,
                     fq,
                     resolved_basis,
+                    release=self.owner.release,
+                    calendar=self.calendar,
+                    as_of=_iso_timestamp(resolved_basis + "T23:59:59.999999+08:00", end_of_day=True),
                 )
                 rows = adjusted["rows"]
+                receipt_hashes.append(adjusted["receipt"]["receipt_sha256"])
             records = []
             for r in rows:
                 rec: dict[str, object] = {}
@@ -996,6 +1000,7 @@ class ResearchSession:
         refs = self._refs()
         names = release_security_names(self.owner.release, ids)
         records: list[dict] = []
+        coverage_diagnostics: list[dict] = []
         for index in range(0, len(ids), 200):
             chunk = ids[index : index + 200]
             try:
@@ -1003,6 +1008,11 @@ class ResearchSession:
                 response = view.events(
                     chunk, start=start, end=end, date_role=date_field, visibility="posthoc"
                 )
+                for item in view.coverage(chunk, start=start, end=end)["rows"]:
+                    coverage_diagnostics.append({k: item[k] for k in (
+                        "security", "interval_state", "provider_tables_captured",
+                        "covered_table_roles", "source_gaps", "event_field_gaps",
+                    )})
             except DataError as exc:
                 raise DomainError(
                     exc.code, exc.message, 422, details=exc.details, origin="ashare-data"
@@ -1078,9 +1088,12 @@ class ResearchSession:
                 "event_type": event_type,
                 "returned_rows": len(records),
                 "binding_sha256": self.owner.release.sha256,
+                "coverage": coverage_diagnostics,
             }
         )
-        return pd.DataFrame(records, columns=CORPORATE_COLUMNS)
+        frame = pd.DataFrame(records, columns=CORPORATE_COLUMNS)
+        frame.attrs["corporate_coverage"] = coverage_diagnostics
+        return frame
 
     def get_dividends(
         self,

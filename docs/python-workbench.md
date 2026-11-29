@@ -25,7 +25,7 @@ def rebalance(context):
 
 - **证券目录与订阅**：
   - `get_all_securities(['stock'], date=context.previous_date)`：返回冻结发布中在该日期有记录支持的证券表（索引为代码，未知生命周期区间记录在 `DataFrame.attrs['receipt']`）。
-  - `get_index_stocks("000300.XSHG", date=context.previous_date)` 与 `get_industry_stocks("801010.SI", date=context.previous_date)`：按冻结正式发布、策略时钟读取中证/申万名单。日期默认上一交易日；缺档或采集失败时明确报错，不会拿当前名单替代历史名单。研究脚本显式传日期，可另传带时区的 `as_of`。
+  - `get_index_stocks("000300.XSHG", date=context.previous_date)` 与 `get_industry_stocks("801010.SI", date=context.previous_date)`：按冻结正式发布、策略时钟读取中证/申万名单，日期默认上一交易日。当天名单缺失时最多沿用 7 个自然日内已可见的现场快照，不能跨过已知生效／失效边界，不倒填后见名单。沿用及原快照日期记入查询审计；无可用名单则报错。研究脚本显式传日期，可另传带时区的 `as_of`。
   - `get_financial_report("600900.XSHG", "lrb", "2026-09-30")`：返回策略时钟前已观察到的报表版本，没有则返回 `None`。报表类型为 `fzb`（资产负债表）、`lrb`（利润表）、`llb`（现金流量表）。研究脚本使用同名方法并显式传 `as_of`，也可用 `get_security_status`、`get_adjustment_factor_event` 查询新增证券状态和独立来源因子事件。
   - `set_universe(ids)`：动态更新交易订阅与 `context.securities`；移出订阅不影响已有持仓或挂单。
 - **按需历史与当前行情读取**：

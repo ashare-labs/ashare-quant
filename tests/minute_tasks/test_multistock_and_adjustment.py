@@ -692,3 +692,78 @@ def check(context):
             msg = res["error"]["message"]
             assert "AQUANT_HISTORY_SKIP_PAUSED_UNSUPPORTED" in msg, msg
             assert "AQUANT_HISTORY_UNALIGNED_SECURITIES" not in msg, msg
+
+
+def test_strategy_uses_only_proven_bao_extension_of_frozen_cmes(tmp_path):
+    from ashare_data.providers.factor_bridge import KEY
+    from ashare_data.storage.market_release import MarketRelease
+    from ashare_data.storage.scheduled_facts import publish, row
+
+    original, days = _boundary_release(tmp_path)
+    sid = "600000.XSHG"
+    captures = []
+    coef = {days[0]: "10", days[2]: "20", days[5]: "30"}
+    for d in days[:6]:
+        observed = d+"T15:05:00+08:00"
+        if d in coef:
+            captures.append(row("factor", sid, "bao_native", d, observed, "baostock", "a"*64,
+                                {"coefficients": {"backAdjustFactor": coef[d]}}))
+        captures.append(row("coverage", sid, KEY, d, observed, "baostock", "a"*64,
+                            {"event_expected": d in coef, "roster_sha256": "b"*64}))
+    publish(original.root, captures)
+    release = MarketRelease(original.root)
+    store = Store.init(tmp_path / "factors")
+    paths = []
+    for mode, first, second in (("hfq", 1, 2), ("qfq", 2, 1)):
+        path = tmp_path / (mode+".zip")
+        with zipfile.ZipFile(path,"w") as archive:
+            archive.writestr("SH.600000.csv", f"date,{mode}_factor\n{days[0]},{first}\n{days[2]},{second}\n")
+        paths.append(path)
+    dataset_id = import_cmes_factors(store, hfq_path=paths[0], qfq_path=paths[1],
+                                    members={sid:"SH.600000.csv"}, through=days[3])
+    config_path = tmp_path/"deployment.json"
+    config_path.write_text(json.dumps({"schema":"ashare-deployment.v1", "data_root":str(tmp_path),
+        "assets":{"releases":{"kind":"store", "path":"factors", "role":"publication", "retention":"preserve"},
+                  "market":{"kind":"market_release", "path": "boundary-market","role":"market","retention":"preserve"}},
+        "profiles":{"product":{"kind":"product","release_store_asset":"releases","market_release":{
+            "asset":"market","release_id":release.release_id,"manifest_sha256":release.sha256},
+            "cmes_factors":{"asset":"releases","dataset_id":dataset_id}, "control_db":"state/control.sqlite3",
+            "paper_root":"state/paper", "reference_sets":{"ref":{"kind":"market_release"}},"default_reference_set":"ref"}}}))
+    config = resolve(config_path)
+    initialize(config)
+    with TestClient(create_app(product_configuration=config, diagnostics_configuration={})) as c:
+        job = execute(c,c.app.state.python_jobs,{"name":"Pinned bridge","idempotency_key":"verified-bao",
+            "frequency":"1d","start_date":days[5],"end_date":days[5],"source": """from aquant import *
+def initialize(c):
+    run_daily(check, time="after_close")
+def check(c):
+    sid = "600000.XSHG"
+    args = dict(start_date="2024-03-06", end_date="2024-03-06", fields=["close"])
+    # Explicit past range uses its historical visible basis, not the newest corporate action.
+    old = get_price(sid, fq="pre", **args)
+    assert old["close"].iloc[0] == get_price(sid, fq=None, **args)["close"].iloc[0]
+    args = dict(start_date="2024-03-06", end_date="2024-03-11", fields=["close"])
+    raw = get_price(sid, fq=None, **args)
+    pre = get_price(sid, fq="pre", **args)
+    post = get_price(sid, fq="post", **args)
+    assert abs(pre["close"].iloc[0] / raw["close"].iloc[0] - 2/3) < 1e-9
+    assert abs(post["close"].iloc[-1] / raw["close"].iloc[-1] - 3) < 1e-9
+"""})
+        assert job["status"] == "succeeded", job.get("error")
+    from ashare_quant.providers.daily.history import freeze_factors
+    from ashare_quant.tasks.research.sdk import ResearchSession
+
+    run_root = tmp_path / "research-run"
+    run_root.mkdir()
+    binding = freeze_factors({"root":str(store.root), "dataset_id":dataset_id}, run_root)
+    research = ResearchSession(run_root, release.receipt(), {}, binding)
+    try:
+        args = dict(start_date=days[2], end_date=days[5], fields=["close"])
+        raw = research.get_price(sid, fq=None, **args)
+        pre = research.get_price(sid, fq="pre", **args)
+        post = research.get_price(sid, fq="post", **args)
+        assert abs(pre["close"].iloc[0] / raw["close"].iloc[0] - 2/3) < 1e-9
+        assert abs(post["close"].iloc[-1] / raw["close"].iloc[-1] - 3) < 1e-9
+        assert len(research.queries[-1]["receipt_sha256"]) == 2
+    finally:
+        research.close()

@@ -97,7 +97,7 @@ def frozen_factors(root, binding):
     )
 
 
-def history_prices(rows, raw_receipt, factors, adjustment, basis_date):
+def history_prices(rows, raw_receipt, factors, adjustment, basis_date, *, release=None, calendar=(), as_of=None):
     """Select immutable raw rows, then use the data owner's verified factor projection."""
     require(adjustment in {None, "pre", "post"}, "AQUANT_ADJUSTMENT_UNSUPPORTED")
     if adjustment is None:
@@ -118,6 +118,13 @@ def history_prices(rows, raw_receipt, factors, adjustment, basis_date):
         },
     }
     try:
+        if (release is not None and as_of is not None and basis_date > factors.through
+                and release.manifest.get("scheduled_facts")):
+            from ashare_data.providers.factor_bridge import adjust_with_bridge
+
+            return adjust_with_bridge(raw, factors, adjustment=adjustment, basis_date=basis_date,
+                                      facts=release.scheduled_facts(), session_days=calendar,
+                                      as_of=as_of.isoformat(), release=release.receipt())
         return factors.adjust_prices(raw, adjustment=adjustment, basis_date=basis_date)
     except DataError as exc:
         raise DomainError(
