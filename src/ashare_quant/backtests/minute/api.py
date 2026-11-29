@@ -347,6 +347,18 @@ class API:
         frame.attrs.update(receipt=receipt, historical_pit_verified=False)
         return frame
 
+    def _membership(self, kind, code, date):
+        require(getattr(self.host.data, "demand", False), "AQUANT_MEMBERSHIP_PIN_REQUIRED")
+        day = str(self.context.previous_date) if date is None else str(date)[:10]
+        require(day <= str(self.host.at.date()), "AQUANT_FUTURE_DATA_REQUEST")
+        return self.host.data.membership(kind, code, day, self.host.at.isoformat())
+
+    def get_index_stocks(self, index_symbol, date=None):
+        return self._membership("csi_index", index_symbol, date)
+
+    def get_industry_stocks(self, industry_code, date=None):
+        return self._membership("sw_industry", industry_code, date)
+
     def set_option(self, name, value):
         if name == "order_volume_ratio":
             require(
@@ -803,16 +815,36 @@ class API:
         )
         self.host.emit("record", values=values)
 
+    def get_financial_report(self, security, statement, period):
+        """Filing lookup pinned to the simulated callback clock and release."""
+        from ashare_data.core.model import DataError
+
+        from ashare_quant.contracts import DomainError
+
+        require(statement in {"fzb", "lrb", "llb"}, "AQUANT_FINANCIAL_STATEMENT")
+        security = self.host.data.securities([security])[0]
+        cutoff = self.host.at
+        if cutoff.tzinfo is None:
+            from zoneinfo import ZoneInfo
+            cutoff = cutoff.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+        try:
+            return self.host.data.owner.release.scheduled_facts().financial_report(
+                security, statement, str(period), as_of=cutoff.isoformat()
+            )
+        except DataError as exc:
+            raise DomainError(exc.code, exc.message, 422, details=exc.details, origin="ashare-data") from exc
+
     def namespace(self):
         names = (
             "run_daily set_universe set_benchmark set_option set_order_cost set_slippage get_current_data "
             "attribute_history history get_bars get_price order order_target order_value "
-            "order_target_value get_orders get_open_orders cancel_order get_trades record get_all_securities"
+            "order_target_value get_orders get_open_orders cancel_order get_trades record get_all_securities "
+            "get_index_stocks get_industry_stocks get_financial_report"
         ).split()
         result = {name: getattr(self, name) for name in names}
         for name in (
             "get_fundamentals query valuation indicator income balance cash_flow "
-            "get_index_stocks get_industry_stocks get_security_info "
+            "get_security_info "
             "get_trade_days get_extras get_factor_values run_weekly run_monthly "
             "set_subportfolios set_data_option read_file write_file "
             "send_message enable_profile"

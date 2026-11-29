@@ -459,6 +459,23 @@ class ResearchSession:
         )
         return list(days)
 
+    def _membership(self, kind, code, date, as_of):
+        from ashare_quant.providers.membership import member_codes
+
+        day = _iso_date(date)
+        at = as_of.isoformat() if isinstance(as_of, datetime) else as_of
+        at = at or day + "T23:59:59.999999+08:00"
+        members, receipt = member_codes(self.owner.release, kind, code, day=day, at=at)
+        self.queries.append({"api": "membership", "as_of": at, "rows": len(members),
+                             "rows_sha256": digest(members), **receipt})
+        return members
+
+    def get_index_stocks(self, index_symbol, date, *, as_of=None):
+        return self._membership("csi_index", index_symbol, date, as_of)
+
+    def get_industry_stocks(self, industry_code, date, *, as_of=None):
+        return self._membership("sw_industry", industry_code, date, as_of)
+
     def get_all_securities(
         self,
         types: Sequence[str] | str | None = ("stock",),
@@ -1087,6 +1104,45 @@ class ResearchSession:
             frame = frame.loc[frame["cash_per_share"].fillna(0.0) > 0.0].reset_index(drop=True)
         return frame
 
+    def get_financial_report(self, security, statement, period, *, as_of):
+        """Read the latest actually observed filing version visible at this cutoff."""
+        ids, _ = self._validate_securities(security)
+        if len(ids) != 1 or statement not in {"fzb", "lrb", "llb"}:
+            raise DomainError("RESEARCH_FINANCIAL_QUERY", "指定一个标的及 fzb/lrb/llb 报表类型", 422)
+        period = _iso_date(period, label="period")
+        cutoff = _iso_timestamp(as_of, end_of_day=True).isoformat()
+        try:
+            return self.owner.release.scheduled_facts().financial_report(ids[0], statement, period,
+                                                                          as_of=cutoff)
+        except DataError as exc:
+            raise DomainError(exc.code, exc.message, 422, details=exc.details, origin="ashare-data") from exc
+
+    def get_security_status(self, security, session, *, as_of):
+        """Explicit ST/suspension and dated listing facts, never latest-universe substitution."""
+        ids, _ = self._validate_securities(security)
+        if len(ids) != 1:
+            raise DomainError("RESEARCH_SECURITY_STATUS", "指定一个标的", 422)
+        day = _iso_date(session, label="session")
+        cutoff = _iso_timestamp(as_of, end_of_day=True).isoformat()
+        facts = self.owner.release.scheduled_facts()
+        try:
+            return {"daily": facts.security_status(ids[0], day, as_of=cutoff),
+                    "lifetime": facts.security_lifetime(ids[0], day, as_of=cutoff)}
+        except DataError as exc:
+            raise DomainError(exc.code, exc.message, 422, details=exc.details, origin="ashare-data") from exc
+
+    def get_adjustment_factor_event(self, security, session, *, as_of):
+        """Read explicit BaoStock native factors; never rebase the formal raw price data."""
+        ids, _ = self._validate_securities(security)
+        if len(ids) != 1:
+            raise DomainError("RESEARCH_ADJUSTMENT_FACTOR", "指定一个标的", 422)
+        day = _iso_date(session, label="session")
+        cutoff = _iso_timestamp(as_of, end_of_day=True).isoformat()
+        try:
+            return self.owner.release.scheduled_facts().factor_event(ids[0], day, as_of=cutoff)
+        except DataError as exc:
+            raise DomainError(exc.code, exc.message, 422, details=exc.details, origin="ashare-data") from exc
+
     # ── Structured Output Primitives ─────────────────────────────────────────
 
     def _check_block_budget(self) -> None:
@@ -1532,11 +1588,16 @@ class ResearchSession:
             "normalize_code": self.normalize_code,
             "get_trade_days": self.get_trade_days,
             "get_all_securities": self.get_all_securities,
+            "get_index_stocks": self.get_index_stocks,
+            "get_industry_stocks": self.get_industry_stocks,
             "get_security_info": self.get_security_info,
             "get_price": self.get_price,
             "get_bars": self.get_bars,
             "get_corporate_actions": self.get_corporate_actions,
             "get_dividends": self.get_dividends,
+            "get_financial_report": self.get_financial_report,
+            "get_security_status": self.get_security_status,
+            "get_adjustment_factor_event": self.get_adjustment_factor_event,
             "xirr": xirr,
             # Canonical structured output functions + concise aliases
             "emit_text": self.emit_text,

@@ -59,6 +59,11 @@ def fixed_release(tmp_path, request):
                     "INSERT INTO listing_facts VALUES(?,?,'2000-01-01',NULL,'{}','2025-01-01',NULL)",
                     [sid, symbol],
                 )
+        if omissions.get("benchmarks"):
+            db.execute("ALTER TABLE release_instruments ADD COLUMN asset_class TEXT DEFAULT 'equity'")
+            for n, sid in enumerate(omissions["benchmarks"], len(ids) + 1):
+                db.execute("INSERT INTO release_instruments VALUES(?,?,?,'index')", (n, sid, sid))
+                db.execute("INSERT INTO release_identifiers VALUES(?,?)", (sid, n))
         db.commit()
         store.close()
         c = connection(memory="128MB", threads=1)
@@ -108,6 +113,19 @@ def fixed_release(tmp_path, request):
                     duplicate_keys=0,
                 )
             )
+        for n, sid in enumerate(omissions.get("benchmarks", ()), len(ids) + 1):
+            item = writer.parquet(c, """
+                SELECT 1::INTEGER series_id, ?::INTEGER instrument_id, trade_date,
+                       score AS open_price, score AS high_price, score AS low_price, score AS close_price,
+                       NULL::BIGINT volume_shares,NULL::DOUBLE turnover_cny,1::INTEGER batch_id,
+                       ?::VARCHAR source_symbol,'tencent' AS source,
+                       trade_date::VARCHAR AS row_hash,NULL::VARCHAR response_id,NULL::VARCHAR observed_at,
+                       NULL::VARCHAR preclose,NULL::VARCHAR tradestatus,NULL::VARCHAR is_st
+                FROM (SELECT trade_date, (1000+row_number() OVER (ORDER BY trade_date)*?)::DECIMAL(18,6) AS score
+                      FROM prices WHERE instrument_id=1)
+            """, [n, sid, n], f"benchmark{n}")
+            files.append(dict(item, table="bars_1d", series_id=1, instrument_id=n,
+                              rows=len(days)-1, first_date=days[0], last_date=days[-2], duplicate_keys=0))
         if omissions.get("minutes"):
             minute_start, minute_end = omissions.get("minute_range", [18, 23])
             for n, sid in enumerate(ids, 1):

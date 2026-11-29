@@ -79,6 +79,8 @@ def mount(app, store, configuration=None):
                     "get_price",
                     "get_bars",
                     "get_all_securities",
+                    "get_index_stocks",
+                    "get_industry_stocks",
                     "get_security_info",
                     "get_corporate_actions",
                     "get_dividends",

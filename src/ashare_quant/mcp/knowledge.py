@@ -28,6 +28,9 @@ AQUANT_SUPPORTED_FUNCTIONS = {
     "get_trades",
     "record",
     "get_all_securities",
+    "get_index_stocks",
+    "get_industry_stocks",
+    "get_financial_report",
 }
 AQUANT_SUPPORTED_OBJECTS = {
     "g",
@@ -48,8 +51,6 @@ AQUANT_UNSUPPORTED_HINTS = {
     "income": "ORM income table is not supported in aquant.",
     "balance": "ORM balance table is not supported in aquant.",
     "cash_flow": "ORM cash_flow table is not supported in aquant.",
-    "get_index_stocks": "get_index_stocks is not supported; pass explicit securities or use get_all_securities(['stock'], date=context.previous_date).",
-    "get_industry_stocks": "get_industry_stocks is not supported; pass explicit securities in parameters or securities=[...].",
     "get_security_info": "get_security_info is not supported; use get_all_securities(['stock'], date=context.previous_date).",
     "get_trade_days": "get_trade_days is not supported; use attribute_history / get_price date indexes.",
     "get_extras": "get_extras is not supported; use get_current_data()[security].is_st for ST status.",
@@ -99,6 +100,9 @@ API_REFERENCE_MD = """# `aquant` Strategy API Reference
   - `current.last_price`, `current.day_open`, `current.high_limit`, `current.low_limit`, `current.paused`, `current.is_st`
 - **`get_all_securities(types=["stock"], date=None)`**
   Returns a DataFrame indexed by canonical security code (`000001.XSHE`, `600000.XSHG`).
+- **`get_index_stocks(index_symbol, date=None)`** / **`get_industry_stocks(industry_code, date=None)`**
+  Return the formal CSI / Shenwan membership list. Defaults to the previous trading day, respects the strategy clock, and raises on missing or failed snapshots rather than using a newer list.
+- **`get_financial_report(security, statement, period)`** — returns the latest observed filing from the pinned release available at the strategy clock, or `None`. Statement: `fzb` (balance sheet), `lrb` (income), or `llb` (cash flow).
 - **`set_universe(security_list)`** / **`set_benchmark("000300.XSHG" | None)`**
 
 ## 3. Ordering & Portfolio
@@ -122,7 +126,7 @@ API_REFERENCE_MD = """# `aquant` Strategy API Reference
 
 ## 5. Unsupported JoinQuant Functions (Do Not Use)
 
-`get_fundamentals`, `query`, `valuation`, `get_index_stocks`, `get_industry_stocks`, `get_security_info`, `get_trade_days`, `get_extras`, `get_factor_values`, `run_weekly`, `run_monthly`, `read_file`, `write_file`, `log.set_level`.
+`get_fundamentals`, `query`, `valuation`, `get_security_info`, `get_trade_days`, `get_extras`, `get_factor_values`, `run_weekly`, `run_monthly`, `read_file`, `write_file`, `log.set_level`.
 """
 
 MODEL_NOTES_MD = """# A宽 Backtest & Data Model Notes
@@ -164,6 +168,10 @@ Import via `from aquant.research import *` (also available via `from aquant impo
   - Columns: `security`, `name`, `event_id`, `event_type`, `announcement_date`, `record_date` (登记日), `ex_date` (除息日), `payment_date` (派息日), `share_credit_date`, `new_shares_tradable_date`, `cash_per_share` (每股税前派息), `cash_per_10_shares`, `bonus_share_ratio` (每股送股), `capitalization_share_ratio` (每股转增), `window_placement`.
 - **`get_trade_days(start_date=None, end_date=None, count=None)`** -> `list[str]` of `'YYYY-MM-DD'` trading dates.
 - **`get_all_securities(types=("stock",), date=None, query="")`** -> `DataFrame` indexed by canonical code.
+- **`get_index_stocks(index_symbol, date, *, as_of=None)`** / **`get_industry_stocks(industry_code, date, *, as_of=None)`** -> `list[str]`. Optional offset-aware cutoff, default end of that day. Missing or failed coverage raises explicitly.
+- **`get_financial_report(security, statement, period, *, as_of)`** — observed filing version as of the cutoff, or `None`. Period is the report end date; statement is `fzb`, `lrb`, or `llb`.
+- **`get_security_status(security, session, *, as_of)`** — daily ST/suspension and dated listing facts as available at the cutoff.
+- **`get_adjustment_factor_event(security, session, *, as_of)`** — BaoStock-native factor event, not a substitute for the configured CMES price-adjustment coefficients.
 - **`get_security_info(security)`** -> `dict` with `code`, `display_name`, `asset_class`, `start_date`, `end_date`.
 - **`normalize_code(code)`** -> canonical code (`"600900"` -> `"600900.XSHG"`).
 - **`xirr(cashflows, day_count=365.0)`** -> annualized internal rate of return as decimal (e.g. `0.1079` for `10.79%`) from `[(date, amount), ...]`.
@@ -585,7 +593,7 @@ def register_knowledge(server):
         return (
             "Convert the JoinQuant strategy below to A宽 `aquant`:\n"
             "1. Replace `from jqdata import *` / `import jqdata` with `from aquant import *`.\n"
-            "2. Replace unsupported calls (`get_fundamentals`, `get_index_stocks`, `get_security_info`, `run_weekly`, `run_monthly`, `log.set_level`) per `aquant://api-reference`.\n"
+            "2. Replace unsupported calls (`get_fundamentals`, `get_security_info`, `run_weekly`, `run_monthly`, `log.set_level`) per `aquant://api-reference`.\n"
             "3. Ensure security codes use `.XSHE` / `.XSHG` and pass `fq=None` in `attribute_history` when historic adjustment factors are not configured.\n"
             "4. Call `check_strategy(source=...)` to verify zero errors before calling `run_backtest`.\n\n"
             f"```python\n{code}\n```"

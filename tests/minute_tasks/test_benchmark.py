@@ -143,3 +143,33 @@ def trade(c):
             assert benchmark["security"] == "000300.XSHG" and benchmark["selection_source"] == "default"
             assert benchmark["base"] == {"date": days[19], "close": 100}
             assert len(benchmark["prices"]) == 3
+
+
+@pytest.mark.parametrize("fixed_release", [{"benchmarks": ("000300.XSHG", "000905.XSHG")}], indirect=True)
+@pytest.mark.parametrize("selected", ["000300.XSHG", "000905.XSHG"])
+def test_same_version_index_stock_and_excess_return(daily_jobs, fixed_release, selected):
+    app, jobs, body = daily_jobs
+    release, days = fixed_release
+    body.update(
+        securities=[], start_date=days[20], end_date=days[22],
+        source=f"""from aquant import *
+def initialize(c):
+    set_benchmark('{selected}')
+    run_daily(trade, 'open')
+def trade(c):
+    order_target('600000.XSHG', 100)
+""")
+    with TestClient(app) as client:
+        job = execute(client, jobs, body)
+        assert job["status"] == "succeeded", job.get("error")
+        result = client.get(job["result"]["href"]).json()
+        assert result["summary"]["trade_count"] == 1
+        benchmark = result["native"]["benchmark"]
+        assert benchmark["release"]["manifest_sha256"] == release.sha256
+        assert benchmark["status"] == "available" and benchmark["asset_class"] == "index"
+        expected = benchmark["prices"][-1]["close"] / benchmark["base"]["close"] - 1
+        response = client.get(f"/api/v1/history/jobs/{job['job_id']}/analysis")
+        assert response.status_code == 200, response.text
+        summary = response.json()["metrics"]
+        assert summary["benchmark_return"]["value"] == pytest.approx(expected)
+        assert summary["excess_return"]["value"] == pytest.approx(summary["net_return"]["value"] - expected)

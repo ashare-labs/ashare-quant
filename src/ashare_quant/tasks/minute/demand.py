@@ -277,6 +277,14 @@ class DemandInputs:
             if sid not in self.ids:
                 self.ids.append(sid)
 
+    def membership(self, kind, code, day, at):
+        from ashare_quant.providers.membership import member_codes
+
+        members, receipt = member_codes(self.owner.release, kind, code, day=day, at=at)
+        self.queries.append({"api": "membership", "as_of": at, "rows": len(members),
+                             "rows_sha256": digest(members), **receipt})
+        return members
+
     def catalogue(self, as_of):
         items, offset = [], 0
         while True:

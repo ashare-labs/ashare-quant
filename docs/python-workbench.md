@@ -25,6 +25,8 @@ def rebalance(context):
 
 - **证券目录与订阅**：
   - `get_all_securities(['stock'], date=context.previous_date)`：返回冻结发布中在该日期有记录支持的证券表（索引为代码，未知生命周期区间记录在 `DataFrame.attrs['receipt']`）。
+  - `get_index_stocks("000300.XSHG", date=context.previous_date)` 与 `get_industry_stocks("801010.SI", date=context.previous_date)`：按冻结正式发布、策略时钟读取中证/申万名单。日期默认上一交易日；缺档或采集失败时明确报错，不会拿当前名单替代历史名单。研究脚本显式传日期，可另传带时区的 `as_of`。
+  - `get_financial_report("600900.XSHG", "lrb", "2026-09-30")`：返回策略时钟前已观察到的报表版本，没有则返回 `None`。报表类型为 `fzb`（资产负债表）、`lrb`（利润表）、`llb`（现金流量表）。研究脚本使用同名方法并显式传 `as_of`，也可用 `get_security_status`、`get_adjustment_factor_event` 查询新增证券状态和独立来源因子事件。
   - `set_universe(ids)`：动态更新交易订阅与 `context.securities`；移出订阅不影响已有持仓或挂单。
 - **按需历史与当前行情读取**：
   - `history`、`attribute_history`、`get_price`、`get_bars` 直接从固定发布按需读取（多标的自动批量预取；多股 `get_price` 与单股口径严格等价，遇明确停牌证据 `tradestatus == '0'` 向前回溯补足 `count` 根，缺少明确停牌证据的零成交行报 `PYTHON_DAILY_HISTORY_STATE_GAP`，次新股自上市起不够 `count` 根报上市历史不足，应有行情却缺失的交易日明确报 `PYTHON_DAILY_GAP`；宽表 `history()` 始终保留共同交易日轴且不支持 `skip_paused=True`，上市前与明确停牌填 `NaN`，上市后原因不明的缺日或停牌状态未知明确报错）。
